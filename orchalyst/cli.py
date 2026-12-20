@@ -69,8 +69,8 @@ def run(args_in):
     parser = Parser(
         prog="orchalyst",
         description=__doc__,
-        epilog="Exit codes: 0 OK; 1 flags, incomplete coverage, a pending chat switch or a "
-        "deferred chat; 2 usage error; 3 runtime failure; 130 interrupted.",
+        epilog="Exit codes: 0 OK; 1 flags, incomplete coverage, a deferred chat, or an apply "
+        "waiting on a pending chat switch; 2 usage error; 3 runtime failure; 130 interrupted.",
     )
     parser.add_argument("--version", action="version", version=__version__, help="Show the version.")
     sub = parser.add_subparsers(dest="action", required=True)
