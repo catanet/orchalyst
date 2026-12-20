@@ -1,0 +1,125 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The draft release's tag, such as v1.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# One run at a time for every tag: each marks its release latest, so overlapping runs could leave
+# an older release as the one the installer URL serves.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: verify the draft, attach assets and publish
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      checks: read
+      actions: read
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - name: Check the version and build from this commit
+        run: |
+          python scripts/build_release.py --tag "$TAG"
+          sh -n dist/install.sh
+          (cd dist && sha256sum -c -- *.sha256)
+          python -I -S dist/orchalyst.pyz --help
+          python -I -S dist/orchalyst.pyz --version
+          python -m unittest discover -s tests -t .
+      - name: Upload the tested release and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        shell: bash
+        run: |
+          require_draft() {
+            # A prerelease cannot become the latest release, which the installer URL serves.
+            state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --json isDraft,isPrerelease,targetCommitish \
+              --jq '"\(.isDraft) \(.isPrerelease) \(.targetCommitish)"')
+            if [ "$state" != "true false $GITHUB_SHA" ]; then
+              echo "The release $TAG must be a draft, not a prerelease, that targets $GITHUB_SHA;" \
+                "it reads (draft, prerelease, target): $state" >&2
+              exit 1
+            fi
+          }
+
+          require_tag() {
+            # An absent exact tag is fine. An existing tag must resolve to this commit.
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" \
+              --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
+            if [ -n "$ref" ]; then
+              tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+              if [ "$tagged" != "$GITHUB_SHA" ]; then
+                echo "The tag $TAG names ${tagged:-nothing}, not $GITHUB_SHA." >&2
+                exit 1
+              fi
+            fi
+          }
+
+          require_ci() {
+            # Select the newest push run of this workflow on the release SHA, then use its
+            # current attempt. Older successes and checks from other workflows cannot qualify.
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              --method GET --paginate --slurp -f event=push -f branch="$GITHUB_REF_NAME" \
+              -f head_sha="$GITHUB_SHA")
+            run=$(jq -er '
+              [.[] | .workflow_runs[]] | group_by(.run_number) | last
+              | select(length == 1) | .[0]
+              | select(.status == "completed" and .conclusion == "success")
+              | "\(.id)/attempts/\(.run_attempt)"
+            ' <<< "$runs") || {
+              echo "The current ci workflow on $GITHUB_SHA must be unambiguous and successful." >&2
+              exit 1
+            }
+            jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --paginate --slurp)
+            check_id=$(jq -er '
+              [.[] | .jobs[] | select(.name == "ci")] | select(length == 1) | .[0]
+              | .check_run_url | capture("/check-runs/(?<id>[0-9]+)$").id
+            ' <<< "$jobs") || {
+              echo "The current ci attempt must have exactly one aggregate ci job." >&2
+              exit 1
+            }
+            check=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$check_id")
+            jq -e --arg sha "$GITHUB_SHA" '
+              .name == "ci" and .head_sha == $sha and .app.slug == "github-actions"
+              and .status == "completed" and .conclusion == "success"
+            ' <<< "$check" >/dev/null || {
+              echo "A successful ci check is required on $GITHUB_SHA before release." >&2
+              exit 1
+            }
+          }
+
+          require_draft
+          require_tag
+          require_ci
+          gh release upload "$TAG" install.sh install.sh.sha256 orchalyst.pyz orchalyst.pyz.sha256 \
+            orchalyst.cmd orchalyst.cmd.sha256 --clobber --repo "$GITHUB_REPOSITORY"
+          require_ci
+          require_draft
+          require_tag
+          gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "The published tag $TAG names ${tagged:-nothing}, not $GITHUB_SHA." >&2
+            exit 1
+          fi

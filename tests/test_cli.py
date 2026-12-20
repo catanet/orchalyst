@@ -1,0 +1,778 @@
+"""Exercise the CLI in process, with only the synthetic ao on PATH."""
+
+import io
+import json
+import os
+import subprocess
+import sys
+import unittest
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from tests.helpers import FAKE_AO, HOSTILE, temp_env
+from orchalyst import cli, core
+from tests.test_policy import Fixture, catalog
+
+
+class NextTurn(Fixture):
+    """Simulate a daemon that syncs even an effort-only switch on the next turn."""
+
+    pending = None
+
+    def cli(self, *args):
+        assert args[:3] == ("session", "switch", "p-1")
+        assert "--force" not in args and self.pending is None
+        self.pending = args
+
+    def next_turn(self):
+        args = self.pending
+        assert args
+        self.pending = None
+        model = args[args.index("--model") + 1] if "--model" in args else self.live["model"]
+        self.live.update(model=model, effort=args[args.index("--effort") + 1])
+        role = self.p["config"].setdefault("orchestrator", {"agent": "claude-code"})
+        role.setdefault("agentConfig", {})["model"] = model
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.home = stack.enter_context(temp_env())
+        self.file = self.home / "fake-ao.json"
+        h = Fixture()
+        h.p["configRevision"] = "v1"
+        schema = h.get()
+        schema["body"]["properties"]["baseRevision"] = {}
+        self.state = {
+            "projects": {"p": h.p},
+            "sessions": [h.live],
+            "models": {
+                agent: [m for m in catalog().values() if m["agent"] == agent]
+                for agent in ("codex", "claude-code")
+            },
+            "schema": schema,
+        }
+        self.save()
+
+    def save(self):
+        self.file.write_text(json.dumps(self.state), encoding="utf-8")
+
+    def calls(self):
+        return [
+            json.loads(line)
+            for line in (self.home / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+        ]
+
+    def invoke(self, expected, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.object(sys, "argv", ["orchalyst", *args]),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            try:
+                status = cli.main()
+            except SystemExit as exc:
+                status = exc.code
+        self.assertEqual(status, expected, (args, out.getvalue(), err.getvalue()))
+        return out.getvalue(), err.getvalue()
+
+    def test_isolation(self):
+        self.assertFalse(any(k.startswith("AO_") for k in os.environ))
+        self.assertEqual(Path.home(), self.home)
+        self.assertEqual(core.ROOT, self.home / ".orchalyst")
+        self.assertEqual(core.LEGACY_ROOT, self.home / ".orch-policy")
+        self.assertEqual(core.local_ao(), str(FAKE_AO))
+        for program in ("ao", "wsl.exe", "ssh", "/other/ao", sys.executable):
+            with self.subTest(program=program), self.assertRaisesRegex(AssertionError, "subprocess"):
+                subprocess.run([program, "--version"], check=False)
+        with patch.dict(os.environ, {"AO_PROJECT_ID": "foreign", "EXTRA": "secret"}), temp_env():
+            self.assertNotIn("AO_PROJECT_ID", os.environ)
+            self.assertNotIn("EXTRA", os.environ)
+            self.assertNotEqual(core.ROOT.parent, self.home)
+
+    def test_text_sanitizes_ids_and_review_data_but_json_preserves_them(self):
+        self.state["sessions"].append(
+            dict(id=HOSTILE, projectId="p", kind="worker", prs=[{"state": "open"}])
+        )
+        self.state["reviews"] = [
+            {"prNumber": 1, "latestRun": {"triggerSource": HOSTILE, "status": "running"}}
+        ]
+        self.state["projects"][HOSTILE] = {"id": HOSTILE, "config": {}}
+        self.save()
+        for args in (("check", "p"), ("inventory", "--local")):
+            with self.subTest(args=args):
+                out, err = self.invoke(1, *args, "--reviews")
+                self.assertEqual(err, "")
+                self.assertIn("demo]0;title[2J31mend", out)
+                self.assertTrue(out.replace("\n", "").isprintable(), repr(out))
+                raw, err = self.invoke(1, *args, "--json", "--reviews")
+                self.assertEqual(err, "")
+                self.assertTrue(raw.isascii())
+                self.assertIn(json.dumps(HOSTILE)[1:-1], raw)
+                data = json.loads(raw)
+                if args[0] == "inventory":
+                    self.assertEqual(data[0]["projects"][1]["project"], HOSTILE)
+                else:
+                    self.assertEqual(data["reviews"][0]["source"], HOSTILE)
+
+    def test_setup_and_restore_text(self):
+        self.state["projects"]["p"]["config"]["worker"]["agent"] = HOSTILE
+        self.state["sessions"][0]["id"] = HOSTILE
+        self.save()
+        out, err = self.invoke(0, "setup", "p", "--align-idle", "--apply")
+        self.assertEqual(err, "")
+        self.assertTrue(out.replace("\n", "").isprintable())
+        self.assertIn("demo]0;title[2J31mend", out)
+        backup = next(core.ROOT.glob("backups/*"))
+        out, err = self.invoke(0, "restore", "p", str(backup), "--align-idle", "--apply")
+        self.assertEqual(err, "")
+        self.assertTrue(out.replace("\n", "").isprintable())
+        self.assertIn("demo]0;title[2J31mend", out)
+
+    def test_end_to_end_preview_apply_check_and_restore(self):
+        before = self.file.read_bytes()
+        self.invoke(1, "check", "p")
+        out, err = self.invoke(0, "setup", "p", "--align-idle")
+        self.assertIn("DRY RUN", out)
+        self.assertEqual(err, "")
+        self.assertFalse(core.ROOT.exists())
+        self.assertEqual(self.file.read_bytes(), before)
+        self.invoke(0, "setup", "p", "--align-idle", "--apply")
+        backup = next(core.ROOT.glob("backups/*"))
+        calls = self.calls()
+        self.assertLess(
+            calls.index(["call", "project.configure", "--input", "-"]),
+            next(i for i, args in enumerate(calls) if args[:2] == ["session", "switch"]),
+        )
+        with patch.dict(os.environ, {"AO_PROJECT_ID": "p"}):
+            result, err = self.invoke(0, "check", "--json")
+        self.assertEqual(err, "")
+        self.assertEqual(json.loads(result)["issues"], [])
+        result, err = self.invoke(0, "inventory", "--local", "--json")
+        self.assertEqual(err, "")
+        self.assertEqual(json.loads(result)[0]["projects"][0]["project"], "p")
+        saved = self.file.read_bytes()
+        prior = len(self.calls())
+        self.invoke(0, "restore", "p", str(backup), "--align-idle")
+        self.assertEqual(self.file.read_bytes(), saved)
+        self.invoke(0, "restore", "p", str(backup), "--align-idle", "--apply")
+        self.assertEqual(json.loads(self.file.read_bytes()), json.loads(before))
+        self.assertNotIn(["call", "agent.models", "--input", "-"], self.calls()[prior:])
+
+    def test_usage_errors_show_the_command_synopsis(self):
+        for args in (
+            ("check",), ("check", "bad/id"), ("check", "p", "--worker", "w"),
+            ("check", "p", "--tier", "complex"),
+            ("check", "p", "--tier", "specialist", "--worker", "w"),
+            ("check", "p", "--requested-model", "m"),
+            ("setup", "/"), ("restore", "p"), ("setup", "p", "--unknown"),
+            ("clear-pending",), ("clear-pending", "p", "--align-idle"),
+            ("inventory", "--local", "--ssh", "box"),
+            *(("inventory", "--ssh", value) for value in ("", "=", "a=", "=a", " ", "a= ")),
+        ):
+            with self.subTest(args=args):
+                out, err = self.invoke(2, *args)
+                self.assertEqual(out, "")
+                self.assertIn(f"usage: orchalyst {args[0]} ", err)
+                self.assertIn(f"orchalyst {args[0]}: error:", err)
+        self.assertFalse((self.home / "calls.jsonl").exists())
+
+    def test_json_usage_errors(self):
+        for args in (
+            ("check",), ("check", "p", "--tier", "bogus"), ("inventory", "--ssh", "x="),
+            ("inventory", "--local", "--ssh", "x"), ("unknown",), ("check", "--bogus"),
+        ):
+            with self.subTest(args=args):
+                out, err = self.invoke(2, *args, "--json")
+                self.assert_error(out, err, "usage_error")
+
+    def assert_error(self, out, err, code):
+        self.assertEqual(err, "")
+        self.assertTrue(out.isascii())
+        value = json.loads(out)
+        self.assertEqual(set(value), {"error", "message"})
+        self.assertEqual(value["error"], code)
+        self.assertTrue(value["message"])
+
+    def test_runtime_failures_and_stderr_hygiene(self):
+        self.state["failure"] = "not running. secret payload " + HOSTILE
+        self.save()
+        for args in (("check", "p"), ("inventory", "--local"), ("setup", "p"), ("restore", "p", "x")):
+            with self.subTest(args=args):
+                out, err = self.invoke(3, *args)
+                self.assertEqual(out, "")
+                self.assertIn("not running", err)
+                self.assertNotIn("secret", err)
+                self.assertTrue(err.rstrip().isprintable())
+                if args[0] in ("check", "inventory"):
+                    out, err = self.invoke(3, *args, "--json")
+                    self.assert_error(out, err, "runtime_error")
+                    self.assertNotIn("secret", out)
+        self.assertFalse(core.ROOT.exists())
+
+    def test_missing_cli_and_invalid_response(self):
+        for args in (("inventory", "--local"), ("check", "p")):
+            with self.subTest(args=args), patch.dict(os.environ, {"PATH": ""}):
+                out, err = self.invoke(3, *args, "--json")
+                self.assert_error(out, err, "runtime_error")
+                self.assertIn("CLI not found", out)
+        self.state["invalid"] = True
+        self.save()
+        out, err = self.invoke(3, "check", "p", "--json")
+        self.assert_error(out, err, "runtime_error")
+        self.assertIn("Invalid response", out)
+
+    def test_partial_inventory_keeps_readable_hosts(self):
+        self.state["projects"].clear()
+        self.save()
+        out, err = self.invoke(1, "inventory", "--ssh", "demo=invalid!", "--json")
+        self.assertEqual(err, "")
+        local, remote = json.loads(out)
+        self.assertEqual(local["warnings"], [])
+        self.assertEqual(remote["host"], "ssh:demo")
+        self.assertTrue(remote["warnings"])
+
+    def test_errors_are_one_line_and_do_not_leak_exception_data(self):
+        out, err = self.invoke(2, "check", "p", "--" + HOSTILE)
+        self.assertTrue(err.replace("\n", "").isprintable())
+        with patch.object(cli, "check", side_effect=core.Issue(HOSTILE)):
+            out, err = self.invoke(3, "check", "p")
+            self.assertEqual(err, "orchalyst: demo]0;title[2J31mend\n")
+        with patch.object(cli, "check", side_effect=ValueError("private")):
+            out, err = self.invoke(3, "check", "p", "--json")
+            self.assert_error(out, err, "runtime_error")
+            self.assertNotIn("private", out)
+
+    def test_command_help(self):
+        overview, _ = self.invoke(0, "--help")
+        self.assertIn("Set up one local project", overview)
+        self.assertIn("3 runtime", overview)
+        for action, terms in (
+            ("check", ("AO_PROJECT_ID", "Worker session", "tier", "specialist", "JSON")),
+            ("inventory", ("current host", "SSH", "JSON", "review")),
+            ("setup", ("Project ID", "idle", "Save")),
+            ("restore", ("Project ID", "backup file", "idle", "Save")),
+        ):
+            with self.subTest(action=action):
+                out, err = self.invoke(0, action, "--help")
+                self.assertEqual(err, "")
+                for term in terms:
+                    self.assertIn(term, out)
+
+    def test_setup_refusals_do_not_submit_or_snapshot(self):
+        cases = (
+            ("unsupported", "Unsupported project keys"),
+            ("env", "custom environment"),
+            ("revision", "Missing config revision"),
+            ("mode", "provider-specific mode"),
+            ("catalog", "Opus High or Astra Max unavailable"),
+            ("multiple", "Multiple coordinators"),
+        )
+        for field, reason in cases:
+            with self.subTest(field=field):
+                state = json.loads(json.dumps(self.state))
+                project = state["projects"]["p"]
+                config = project["config"]
+                if field == "unsupported":
+                    config["unknown"] = "private"
+                elif field == "env":
+                    config["env"] = {"SECRET": "private"}
+                    state["schema"]["body"]["properties"]["config"]["properties"]["env"] = {}
+                elif field == "revision":
+                    project.pop("configRevision")
+                elif field == "mode":
+                    config["worker"] = {"agent": "other", "agentConfig": {"mode": "private"}}
+                elif field == "catalog":
+                    state["models"]["claude-code"] = []
+                else:
+                    state["sessions"].append(dict(state["sessions"][0], id="p-2"))
+                self.file.write_text(json.dumps(state), encoding="utf-8")
+                out, err = self.invoke(3, "setup", "p", "--align-idle", "--apply")
+                self.assertIn(reason, err)
+                self.assertNotIn("private", out + err)
+                self.assertFalse(core.ROOT.exists())
+        for call in self.calls():
+            self.assertNotIn(call[:2], (["call", "project.configure"], ["session", "switch"]))
+
+    def test_host_labels_and_notes_are_clean(self):
+        desktop = self.home / ".ao"
+        desktop.mkdir()
+        labels = desktop / "remotes.json"
+        labels.write_text(json.dumps({"remotes": [{"label": HOSTILE}]}))
+        self.state["sessions"][0].update(model="claude-opus-5-5", effort="max")
+        self.save()
+        out, err = self.invoke(1, "inventory")
+        self.assertIn("desktop:demo]0;title[2J31mend (unverified)", out)
+        self.assertIn("is permitted during complex work", out)
+        self.assertTrue(out.replace("\n", "").isprintable())
+        self.assertEqual(err, "")
+        labels.write_text("{")
+        out, _ = self.invoke(1, "inventory")
+        self.assertIn("Cannot read desktop host labels", out)
+
+    def test_fallbacks_and_worker_check(self):
+        self.state["models"]["claude-code"] = []
+        self.state["models"]["codex"] = self.state["models"]["codex"][:1]
+        self.save()
+        out, err = self.invoke(1, "check", "p")
+        self.assertIn("no verified choice", out)
+        self.assertIn("fallback to gpt-6.3-astra", out)
+        self.assertEqual(err, "")
+        out, _ = self.invoke(1, "check", "p", "--worker", "unknown", "--tier", "standard")
+        self.assertIn("Worker not found", out)
+
+    def test_setup_profiles_and_deferred_alignment(self):
+        self.state["sessions"][0]["status"] = "working"
+        self.save()
+        root = self.home / "project"
+        root.mkdir()
+        for rule, expected in (
+            ("You are a relay.", "Relay-only project"),
+            ("A spawn names no agent.", "requires inherited choices"),
+        ):
+            (root / "AGENTS.md").write_text(rule)
+            out, err = self.invoke(1, "setup", "p", "--align-idle")
+            self.assertIn(expected, out)
+            self.assertIn("AGENTS.md restricts delegation", out)
+            self.assertIn("deferred", out)
+            self.assertEqual(err, "")
+        self.assertFalse(core.ROOT.exists())
+
+    def assert_pending(self, *args):
+        out, err = self.invoke(1, *args)
+        self.assertEqual(err, "")
+        self.assertIn("pending until the chat's next turn", out)
+        self.assertIn("orchalyst check p", out)
+        self.assertNotIn("verified complete", out)
+        self.assertNotIn("verified idle chat", out)
+        return out
+
+    def test_pending_switch_reports_saved_and_withheld_settings(self):
+        h = NextTurn()
+        withheld = "  Project settings not saved yet. Waiting for the chat switch to become visible."
+        with patch.object(core, "Host", return_value=h):
+            setup = ("setup", "p", "--align-idle", "--apply")
+            out = self.assert_pending(*setup)
+            self.assertIn("settings saved and verified.", out)
+            self.assertNotIn("settings not saved", out)
+
+            source = next(core.ROOT.glob("backups/*.json"))
+            restore = ("restore", "p", str(source), "--apply")
+            out = self.assert_pending(*restore, "--align-idle")
+            self.assertIn(withheld, out.splitlines())
+            self.assertNotIn("settings saved", out)
+
+            out = self.assert_pending(*restore)
+            self.assertIn("Project settings saved and checked.", out)
+            self.assertNotIn("settings not saved", out)
+            out = self.assert_pending(*setup)
+            self.assertIn(withheld, out.splitlines())
+            self.assertNotIn("settings saved", out)
+
+    def test_pending_restore_waits_for_sync_and_retries_with_same_backup(self):
+        h = NextTurn()
+        original = h.project("p")
+        with patch.object(core, "Host", return_value=h):
+            with patch.object(h, "cli", side_effect=lambda *a: Fixture.cli(h, *a)):
+                self.invoke(0, "setup", "p", "--align-idle", "--apply")
+            saved = h.project("p")
+            source = next(core.ROOT.glob("backups/*.json"))
+            args = ("restore", "p", str(source), "--align-idle")
+            with patch.object(h, "call", wraps=h.call) as call:
+                out = self.assert_pending(*args, "--apply")
+                self.assertIn("settings not saved", out)
+                self.assertNotIn("project.configure", [c.args[0] for c in call.call_args_list])
+            self.assertEqual(h.p, saved)
+            h.next_turn()
+            self.assertEqual(core.saved(h.p["config"], "orchestrator")[1], "opus")
+            out, _ = self.invoke(0, "clear-pending", "p", "--apply")
+            self.assertIn("Keeping the record for verification", out)
+            self.assertTrue(list(core.ROOT.glob("pending-*.json")))
+            h.p["config"]["autoInjectCI"] = True
+            self.invoke(0, *args)
+            self.invoke(0, *args, "--apply")
+            original["config"]["autoInjectCI"] = True
+            self.assertEqual(h.p, original)
+            self.assertIsNone(h.pending)
+
+    def test_early_restore_cannot_race_pending_setup(self):
+        h = NextTurn()
+        original = h.project("p")
+        with patch.object(core, "Host", return_value=h):
+            out = self.assert_pending("setup", "p", "--align-idle", "--apply")
+            self.assertIn("settings saved", out)
+            setup = h.project("p")
+            source = next(core.ROOT.glob("backups/*.json"))
+            args = ("restore", "p", str(source), "--align-idle", "--apply")
+            self.assert_pending(*args)
+            self.assertEqual(h.p, setup)
+            self.assertEqual(len(list(core.ROOT.glob("backups/*.json"))), 1)
+            h.next_turn()
+            self.assertEqual(h.p, setup)
+            self.assert_pending(*args)
+            h.next_turn()
+            self.invoke(0, *args)
+            self.assertEqual(h.p, original)
+
+    def test_pending_previews_show_the_plan_without_writing(self):
+        h = NextTurn()
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            marker = next(core.ROOT.glob("pending-*.json"))
+            state = marker.read_bytes()
+            saved = h.project("p")
+            for args in (("setup", "p"), ("restore", "p", str(source))):
+                out, err = self.invoke(0, *args, "--align-idle")
+                self.assertEqual(err, "")
+                self.assertIn("DRY RUN", out)
+                self.assertIn("pending until", out)
+                self.assertIn("orchalyst clear-pending p --apply", out)
+                self.assertEqual(marker.read_bytes(), state)
+                self.assertEqual(h.p, saved)
+            self.assertEqual(list(core.ROOT.glob("backups/*")), [source])
+
+    def test_dropped_switch_allows_settings_only_rollback(self):
+        h = NextTurn()
+        original = h.project("p")
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            h.pending = None  # The daemon dropped the request.
+            with patch.object(h, "cli") as switch:
+                for _ in range(3):
+                    out = self.assert_pending("restore", "p", str(source), "--apply")
+                    self.assertIn("settings only", out)
+                    self.assertIn("could still change the saved model", out)
+                    self.assertEqual(h.p, original)
+                switch.assert_not_called()
+            self.assert_pending("restore", "p", str(source), "--align-idle", "--apply")
+
+    def test_manual_return_with_no_turn_evidence_has_a_logged_way_out(self):
+        h = NextTurn()
+        old = core.identity(h.live)
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            h.next_turn()
+            h.live.update(model=old[1], effort=old[2])
+            marker = next(core.ROOT.glob("pending-*.json"))
+            state = marker.read_bytes()
+            saved = h.project("p")
+            out = self.assert_pending("setup", "p", "--align-idle", "--apply")
+            self.assertIn("orchalyst clear-pending p --apply", out)
+            with patch.object(h, "cli") as switch:
+                out, _ = self.invoke(0, "clear-pending", "p")
+                self.assertIn("DRY RUN", out)
+                self.assertIn("confirm", out)
+                self.assertEqual(marker.read_bytes(), state)
+                out, _ = self.invoke(0, "clear-pending", "p", "--apply")
+                self.assertIn("Archived", out)
+                self.assertFalse(marker.exists())
+                archived = next(core.ROOT.glob("cleared-*.json"))
+                self.assertEqual(archived.read_bytes(), state)
+                self.assertIn(str(archived), out)
+                self.assertEqual(h.p, saved)
+                self.assertEqual(core.identity(h.live), old)
+                switch.assert_not_called()
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+
+    def test_completed_turn_allows_manual_return_to_original_selection(self):
+        h = NextTurn()
+        h.live["lastCompletedTurnId"] = "turn-1"
+        old = core.identity(h.live)
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            marker = next(core.ROOT.glob("pending-*.json"))
+            h.live["lastActivity"] = "later"
+            self.assert_pending("restore", "p", str(source), "--align-idle", "--apply")
+            h.next_turn()
+            h.live.update(model=old[1], effort=old[2], lastCompletedTurnId="turn-2")
+            out, _ = self.invoke(0, "restore", "p", str(source), "--align-idle", "--apply")
+            self.assertIn("completed a turn", out)
+            self.assertFalse(marker.exists())
+            self.assertIsNone(h.pending)
+            self.assertEqual(core.identity(h.live), old)
+
+    def test_changed_selection_reconciles_but_never_overrides_the_new_chat(self):
+        h = NextTurn()
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            marker = next(core.ROOT.glob("pending-*.json"))
+            h.next_turn()
+            h.live["effort"] = "max"
+            args = ("restore", "p", str(source))
+            _, err = self.invoke(3, *args, "--align-idle", "--apply")
+            self.assertIn("Chat has since changed", err)
+            out, _ = self.invoke(0, *args, "--apply")
+            self.assertIn("selection changed", out)
+            self.assertFalse(marker.exists())
+            self.assertEqual(h.live["effort"], "max")
+
+    def test_unchanged_apply_clears_landed_record_but_preview_does_not(self):
+        h = NextTurn()
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            marker = next(core.ROOT.glob("pending-*.json"))
+            h.next_turn()
+            out, _ = self.invoke(0, "setup", "p", "--align-idle")
+            self.assertIn("switch landed", out)
+            self.assertTrue(marker.exists())
+            out, _ = self.invoke(0, "setup", "p", "--align-idle", "--apply")
+            self.assertIn("no settings changes", out)
+            self.assertFalse(marker.exists())
+
+    def test_ended_chat_and_replacement_do_not_inherit_pending_switch(self):
+        h = NextTurn()
+        original = h.project("p")
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            marker = next(core.ROOT.glob("pending-*.json"))
+            h.live["isTerminated"] = True
+            out, _ = self.invoke(0, "setup", "p", "--align-idle")
+            self.assertIn("No active chat", out)
+            h.live.update(id="p-2", isTerminated=False)
+            out, _ = self.invoke(0, "setup", "p", "--align-idle")
+            self.assertNotIn("pending until", out)
+            self.invoke(0, "restore", "p", str(source), "--align-idle", "--apply")
+            self.assertEqual(h.p, original)
+            self.assertTrue(marker.exists())
+
+    def test_invalid_pending_records_have_a_remedy_and_do_not_block_previews(self):
+        h = NextTurn()
+        original = h.project("p")
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            marker = next(core.ROOT.glob("pending-*.json"))
+            args = ("restore", "p", str(source))
+            for bad in ('{"previous": "', '{"previous": "x", "sync": "y"}', '[]'):
+                with self.subTest(bad=bad):
+                    marker.write_text(bad)
+                    for command in (("setup", "p"), args):
+                        out, _ = self.invoke(0, *command, "--align-idle")
+                        self.assertIn("DRY RUN", out)
+                        self.assertIn(str(marker), out)
+                        _, err = self.invoke(3, *command, "--align-idle", "--apply")
+                        self.assertIn(str(marker), err)
+                        self.assertIn("no switch is pending", err)
+                        self.assertNotIn("Operation not verified", err)
+                    self.assertEqual(marker.read_text(), bad)
+            out, _ = self.invoke(1, *args, "--apply")
+            self.assertIn(str(marker), out)
+            self.assertEqual(h.p, original)
+            self.assertTrue(marker.exists())
+            self.invoke(0, "clear-pending", "p", "--apply")
+            self.assertFalse(marker.exists())
+
+    @unittest.skipIf(os.name == "nt", "Symlinks require privileges on Windows")
+    def test_redirected_pending_record_is_never_followed(self):
+        h = NextTurn()
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            marker = next(core.ROOT.glob("pending-*.json"))
+            state = marker.read_bytes()
+            elsewhere = marker.rename(self.home / "elsewhere.json")
+            marker.symlink_to(elsewhere)
+            out, _ = self.invoke(0, "setup", "p", "--align-idle")
+            self.assertIn(str(marker), out)
+            for args in (("setup", "p", "--align-idle"), ("clear-pending", "p")):
+                _, err = self.invoke(3, *args, "--apply")
+                self.assertIn("symlink", err)
+                self.assertIn(str(marker), err)
+            self.assertTrue(marker.is_symlink())
+            self.assertEqual(elsewhere.read_bytes(), state)
+
+    def test_switch_queued_before_timeout_cannot_race_a_verified_restore(self):
+        h = NextTurn()
+        original = h.project("p")
+        old = core.identity(h.live)
+        submit = h.cli
+
+        def timeout(*args):
+            marker = next(core.ROOT.glob("pending-*.json"))
+            self.assertEqual(json.loads(marker.read_text())["previous"], core.digest(old))
+            submit(*args)
+            raise core.Issue("session switch: TimeoutExpired")
+
+        with patch.object(core, "Host", return_value=h):
+            with patch.object(h, "cli", side_effect=timeout):
+                _, err = self.invoke(3, "setup", "p", "--align-idle", "--apply")
+                self.assertIn("TimeoutExpired", err)
+                self.assertIn("orchalyst check p", err)
+            saved = h.project("p")
+            source = next(core.ROOT.glob("backups/*.json"))
+            args = ("restore", "p", str(source), "--align-idle", "--apply")
+            self.assert_pending(*args)
+            self.assertEqual(h.p, saved)
+            h.next_turn()
+            self.assert_pending(*args)
+            h.next_turn()
+            self.invoke(0, *args)
+            self.assertEqual(h.p, original)
+            self.assertEqual(core.identity(h.live), old)
+            self.assertFalse(list(core.ROOT.glob("pending-*.json")))
+
+    def test_settings_only_rollback_can_be_rechecked_after_sync(self):
+        h = NextTurn()
+        original = h.project("p")
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            args = ("restore", "p", str(source))
+            self.assert_pending(*args, "--apply")
+            self.assertEqual(h.p, original)
+            h.next_turn()
+            self.assertNotEqual(h.p, original)
+            self.assert_pending(*args, "--align-idle", "--apply")
+            h.next_turn()
+            self.invoke(0, *args, "--align-idle", "--apply")
+            self.assertEqual(h.p, original)
+
+    def test_clear_pending_is_local_and_scoped_to_the_current_chat(self):
+        h = NextTurn()
+        with patch.object(core, "Host", return_value=h):
+            out, _ = self.invoke(0, "clear-pending", "p", "--apply")
+            self.assertIn("No pending record", out)
+            self.assertFalse(core.ROOT.exists())
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            marker = next(core.ROOT.glob("pending-*.json"))
+            h.live["id"] = "p-2"
+            self.invoke(0, "clear-pending", "p", "--apply")
+            h.live["isTerminated"] = True
+            self.invoke(0, "clear-pending", "p", "--apply")
+            with patch.object(h, "external", True):
+                _, err = self.invoke(3, "clear-pending", "p", "--apply")
+                self.assertIn("local only", err)
+            self.assertTrue(marker.exists())
+
+    def test_inaccessible_pending_path_does_not_hide_the_preview(self):
+        h = NextTurn()
+        with patch.object(core, "Host", return_value=h):
+            marker = core.pending_path(h.p, h.live)
+            marker.mkdir(parents=True)
+            out, _ = self.invoke(0, "setup", "p", "--align-idle")
+            self.assertIn("DRY RUN", out)
+            self.assertIn(str(marker), out)
+            _, err = self.invoke(3, "setup", "p", "--align-idle", "--apply")
+            self.assertIn("regular file", err)
+            self.assertTrue(marker.is_dir())
+
+    def test_pending_effort_only_alias_switch_waits_for_sync(self):
+        h = NextTurn()
+        original = h.project("p")
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        with (
+            patch.object(core, "Host", return_value=h),
+            patch.object(h, "catalog", return_value=(models, [])),
+        ):
+            out = self.assert_pending("setup", "p", "--align-idle", "--apply")
+            self.assertIn("settings not saved", out)
+            self.assertEqual(h.pending, ("session", "switch", "p-1", "--effort", "high"))
+            self.assertEqual(h.p, original)
+            h.next_turn()
+            self.invoke(0, "setup", "p", "--align-idle", "--apply")
+            self.assertEqual(core.saved(h.p["config"], "orchestrator"), core.identity(h.live))
+            self.assertIsNone(h.pending)
+
+    def test_busy_after_configure_is_a_deferral(self):
+        h = Fixture()
+        call = h.call
+
+        def busy(action, **kw):
+            result = call(action, **kw)
+            if action == "project.configure":
+                h.live["status"] = "working"
+            return result
+
+        with (
+            patch.object(core, "Host", return_value=h),
+            patch.object(h, "call", side_effect=busy),
+            patch.object(h, "cli") as switch,
+        ):
+            out, err = self.invoke(1, "setup", "p", "--align-idle", "--apply")
+            self.assertEqual(err, "")
+            self.assertIn("settings saved and verified. Idle chat deferred (busy).", out)
+            self.assertNotIn("settings not saved", out)
+            self.assertNotIn("verified complete", out)
+            self.assertIn(core.START, h.p["config"]["agentRules"])
+            switch.assert_not_called()
+
+    def test_no_option_abbreviations(self):
+        for args in (("check", "p", "--js"), ("inventory", "--js"), ("setup", "p", "--app")):
+            out, err = self.invoke(2, *args)
+            self.assertEqual(out, "")
+            self.assertIn("unrecognized arguments", err)
+        self.assertFalse((self.home / "calls.jsonl").exists())
+
+    def test_json_usage_message_is_clean(self):
+        out, err = self.invoke(2, "check", "p", "--" + HOSTILE, "--json")
+        self.assert_error(out, err, "usage_error")
+        self.assertEqual(json.loads(out)["message"], "unrecognized arguments: --demo]0;title[2J31mend")
+
+    def test_effort_only_sync_can_be_rolled_back_from_its_original_backup(self):
+        h = NextTurn()
+        original = h.project("p")
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        with (
+            patch.object(core, "Host", return_value=h),
+            patch.object(h, "catalog", return_value=(models, [])),
+        ):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            marker = next(core.ROOT.glob("pending-*.json"))
+            if os.name == "posix":
+                self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+            state = marker.read_bytes()
+            h.next_turn()
+            args = ("restore", "p", str(source), "--align-idle")
+            self.invoke(0, *args)
+            self.assertEqual(marker.read_bytes(), state)
+            with patch.object(h, "cli", side_effect=core.ChatBusy("busy")):
+                out, _ = self.invoke(1, *args, "--apply")
+                self.assertIn("chat deferred", out)
+            self.assertEqual(marker.read_bytes(), state)
+            self.assert_pending(*args, "--apply")
+            h.next_turn()
+            self.invoke(0, *args, "--apply")
+            self.assertFalse(marker.exists())
+            self.assertEqual(h.p, original)
+
+    def test_switch_command_busy_after_verify(self):
+        h = Fixture()
+        refusal = subprocess.CompletedProcess(["fake"], 1, stderr=b"busy: private")
+
+        def switch(*args):
+            with patch.object(subprocess, "run", return_value=refusal):
+                core.run(["fake", *args], what="session switch")
+
+        with patch.object(core, "Host", return_value=h), patch.object(h, "cli", side_effect=switch):
+            out, err = self.invoke(1, "setup", "p", "--align-idle", "--apply")
+        self.assertIn("settings saved and verified", out)
+        self.assertIn("chat deferred", out)
+        self.assertNotIn("private", out + err)
+        self.assertFalse(list(core.ROOT.glob("pending-*.json")))
+
+    def test_incomplete_backup_has_a_remedy_and_exits_three(self):
+        h = Fixture()
+        source = core.ROOT / "backups" / "p-incomplete.json"
+        source.parent.mkdir(parents=True)
+        with patch.object(core, "Host", return_value=h), patch.object(core, "snapshot") as snapshot:
+            for content in ("{}", "[]", '{"project":"p"}', '{"project":"p'):
+                with self.subTest(content=content):
+                    source.write_text(content)
+                    out, err = self.invoke(3, "restore", "p", str(source), "--apply")
+                    self.assertEqual(out, "")
+                    self.assertEqual(
+                        err,
+                        "orchalyst: Backup file is unreadable or incomplete. "
+                        "Choose another backup for this project.\n",
+                    )
+            snapshot.assert_not_called()

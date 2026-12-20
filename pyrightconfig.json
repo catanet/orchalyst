@@ -1,0 +1,7 @@
+{
+  "typeCheckingMode": "standard",
+  "pythonVersion": "3.10",
+  "include": ["orchalyst", "scripts", "tests"],
+  "extraPaths": ["orchalyst/vendor"],
+  "exclude": ["orchalyst/vendor", "dist", "**/__pycache__"]
+}

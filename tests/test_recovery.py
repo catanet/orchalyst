@@ -1,0 +1,601 @@
+"""Inject failures on both sides of each project or chat write."""
+
+import argparse
+import copy
+import io
+import json
+import os
+import subprocess
+import unittest
+from contextlib import ExitStack, redirect_stdout
+from unittest.mock import patch
+
+from tests.helpers import temp_env
+from orchalyst import core
+from tests.test_policy import Fixture, catalog
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.home = stack.enter_context(temp_env())
+        self.h = Fixture()
+        self.original = self.h.project("p")
+        self.selection = core.identity(self.h.live)
+        self.desired = core.proposed(self.original, catalog(), "adaptive")
+        self.goal = core.baseline(catalog())["orchestrator"]
+        self.args = argparse.Namespace(project="p", action="setup", apply=True, align_idle=True)
+        self.output = stack.enter_context(redirect_stdout(io.StringIO()))
+        stack.enter_context(patch.object(core, "Host", return_value=self.h))
+
+    def backup(self):
+        return next(core.ROOT.glob("backups/*.json"))
+
+    def restore(self, source=None, align=True):
+        return core.setup(
+            argparse.Namespace(
+                project="p", action="restore", backup=str(source or self.backup()),
+                apply=True, align_idle=align,
+            )
+        )
+
+    def assert_original(self):
+        self.assertEqual(self.h.p, self.original)
+        self.assertEqual(core.identity(self.h.live), self.selection)
+
+    def test_snapshot_failure_prevents_both_writes(self):
+        with patch.object(core, "snapshot", side_effect=OSError), self.assertRaises(OSError):
+            core.setup(self.args)
+        self.assert_original()
+        self.assertFalse(core.ROOT.exists())
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_configure_failure_reports_not_written_and_skips_switch(self):
+        call = self.h.call
+
+        def fail(action, **kw):
+            if action == "project.configure":
+                raise core.Issue("CONFIG_CONFLICT")
+            return call(action, **kw)
+
+        with (
+            patch.object(self.h, "call", side_effect=fail),
+            patch.object(self.h, "cli") as switch,
+            self.assertRaisesRegex(core.Issue, "CONFIG_CONFLICT.*not written"),
+        ):
+            core.setup(self.args)
+        switch.assert_not_called()
+        self.assert_original()
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_timeout_after_write_rereads_once_and_backup_restores_settings_only(self):
+        call = self.h.call
+        project = self.h.project
+        after_timeout = []
+
+        def timeout(action, **kw):
+            result = call(action, **kw)
+            if action == "project.configure":
+                after_timeout.append("timeout")
+                raise subprocess.TimeoutExpired("private", 18)
+            return result
+
+        def read(pid):
+            if after_timeout:
+                after_timeout.append("read")
+            return project(pid)
+
+        with (
+            patch.object(self.h, "call", side_effect=timeout),
+            patch.object(self.h, "project", side_effect=read),
+            self.assertRaisesRegex(core.Issue, "settings written") as caught,
+        ):
+            core.setup(self.args)
+        self.assertNotIn("private", str(caught.exception))
+        self.assertEqual(after_timeout, ["timeout", "read"])
+        self.assertEqual(self.h.p["config"], self.desired)
+        self.assertEqual(core.identity(self.h.live), self.selection)
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_configure_timeout_before_write_and_failed_reread(self):
+        with (
+            patch.object(self.h, "call", side_effect=core.Issue("TimeoutExpired")),
+            patch.object(self.h, "project", side_effect=[self.original, core.Issue("offline")]) as read,
+            self.assertRaisesRegex(core.Issue, "whether settings were written"),
+        ):
+            core.write_config(self.h, self.original, self.desired)
+        self.assertEqual(read.call_count, 2)
+        self.assert_original()
+
+    def test_readback_mismatch_prevents_switch_and_preserves_unrelated_changes(self):
+        call = self.h.call
+
+        def change(action, **kw):
+            result = call(action, **kw)
+            if action == "project.configure":
+                self.h.p["config"]["autoInjectCI"] = True
+            return result
+
+        with (
+            patch.object(self.h, "call", side_effect=change),
+            self.assertRaisesRegex(core.Issue, "Readback mismatch.*autoInjectCI"),
+        ):
+            core.setup(self.args)
+        self.assertEqual(core.identity(self.h.live), self.selection)
+        self.assertEqual(self.restore(), 0)
+        self.original["config"]["autoInjectCI"] = True
+        self.assert_original()
+
+    def test_switch_failure_after_settings_restores_without_retrying_switch(self):
+        with (
+            patch.object(self.h, "cli", side_effect=core.Issue("switch failed")) as switch,
+            self.assertRaisesRegex(core.Issue, "switch failed"),
+        ):
+            core.setup(self.args)
+        self.assertEqual(self.h.p["config"], self.desired)
+        self.assertEqual(self.restore(), 1)
+        self.assertEqual(self.restore(align=False), 1)
+        switch.assert_called_once()
+        self.assert_original()
+
+    def test_interrupted_switch_leaves_protection_before_readback(self):
+        with (
+            patch.object(self.h, "cli", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            core.setup(self.args)
+        marker = next(core.ROOT.glob("pending-*.json"))
+        self.assertEqual(self.restore(), 1)
+        self.assertTrue(marker.exists())
+        self.assertEqual(self.h.p["config"], self.desired)
+
+    def test_switch_readback_failure_keeps_the_record(self):
+        current = core.current_session
+
+        def read(*args):
+            if list(core.ROOT.glob("pending-*.json")):
+                raise core.Issue("session readback failed")
+            return current(*args)
+
+        with (
+            patch.object(core, "current_session", side_effect=read),
+            patch.object(self.h, "cli") as switch,
+            self.assertRaisesRegex(core.Issue, "session readback failed.*orchalyst check p"),
+        ):
+            core.setup(self.args)
+        switch.assert_called_once()
+        self.assertEqual(self.restore(), 1)
+        self.assertEqual(self.h.p["config"], self.desired)
+
+    def test_cannot_submit_switch_if_record_write_fails(self):
+        write = core.write_private
+
+        def fail(file, record):
+            if file.name.startswith("pending-"):
+                raise PermissionError
+            write(file, record)
+
+        with (
+            patch.object(core, "write_private", side_effect=fail),
+            patch.object(self.h, "cli") as switch,
+            self.assertRaisesRegex(core.Issue, "No switch submitted.*pending-"),
+        ):
+            core.setup(self.args)
+        switch.assert_not_called()
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_chat_busy_at_preflight_defers_before_writing(self):
+        with (
+            patch.object(core, "snapshot", side_effect=lambda *a: self.h.live.update(status="working")),
+            patch.object(self.h, "cli") as switch,
+        ):
+            self.assertEqual(core.setup(self.args), 1)
+        switch.assert_not_called()
+        self.assertIn("settings unchanged", self.output.getvalue())
+        self.assert_original()
+
+    def test_restore_with_no_chat_in_the_backup_can_apply_during_pending_switch(self):
+        core.snapshot(self.original, self.desired, None, None)
+        source = self.backup()
+        with patch.object(self.h, "cli") as switch:
+            self.assertEqual(core.setup(self.args), 1)
+            self.assertEqual(self.restore(source, align=True), 1)
+            switch.assert_called_once()
+        self.assert_original()
+        self.assertTrue(list(core.ROOT.glob("pending-*.json")))
+
+    def test_legacy_record_blocks_early_retry_and_clears_after_switch(self):
+        with patch.object(self.h, "cli"):
+            self.assertEqual(core.setup(self.args), 1)
+        marker = next(core.ROOT.glob("pending-*.json"))
+        record = json.loads(marker.read_text())
+        marker.write_text(json.dumps({k: record[k] for k in ("previous", "sync")}))
+        self.assertEqual(self.restore(), 1)
+        self.assertEqual(self.h.p["config"], self.desired)
+        self.h.live.update(model=self.goal[1], effort=self.goal[2])
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+        self.assertFalse(marker.exists())
+
+    def test_switch_timeout_after_change_can_restore_both(self):
+        cli = self.h.cli
+
+        def switch(*args):
+            cli(*args)
+            raise core.Issue("TimeoutExpired")
+
+        with (
+            patch.object(self.h, "cli", side_effect=switch),
+            self.assertRaisesRegex(core.Issue, "TimeoutExpired"),
+        ):
+            core.setup(self.args)
+        self.assertEqual(self.h.p["config"], self.desired)
+        self.assertEqual(core.identity(self.h.live), self.goal)
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_switch_can_take_effect_next_turn(self):
+        with patch.object(self.h, "cli") as switch, patch.object(core.time, "sleep") as pause:
+            self.assertEqual(core.setup(self.args), 1)
+        switch.assert_called_once_with(
+            "session", "switch", "p-1", "--model", self.goal[1], "--effort", "high"
+        )
+        pause.assert_not_called()
+        self.assertIn("next turn", self.output.getvalue())
+        self.assertNotIn("verified complete", self.output.getvalue())
+        self.assertNotIn("verified idle chat", self.output.getvalue())
+        self.assertEqual(self.h.p["config"], self.desired)
+        self.assertEqual(core.identity(self.h.live), self.selection)
+        self.h.live.update(model=self.goal[1], effort="high")
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_switch_mismatch_refuses_to_overwrite_a_third_selection(self):
+        def switch(*args):
+            self.h.live["effort"] = "max"
+
+        with (
+            patch.object(self.h, "cli", side_effect=switch),
+            patch.object(core.time, "sleep"),
+            self.assertRaisesRegex(core.Issue, "chat selection"),
+        ):
+            core.setup(self.args)
+        with self.assertRaisesRegex(core.Issue, "Chat has since changed"):
+            self.restore()
+        self.assertEqual(self.restore(align=False), 0)
+        self.assertEqual(self.h.p, self.original)
+        self.assertEqual(self.h.live["effort"], "max")
+
+    def snapshot_before_switch(self):
+        core.snapshot(
+            self.original, self.desired, {"id": "p-1", "selection": self.selection}, self.goal
+        )
+        self.h.live.update(model=self.goal[1], effort=self.goal[2])
+
+    def test_chat_only_rollback_with_legacy_full_hash_and_unrelated_edit(self):
+        self.snapshot_before_switch()
+        source = self.backup()
+        record = json.loads(source.read_text())
+        record["originalHash"] = core.digest(self.original["config"])
+        source.write_text(json.dumps(record))
+        self.h.p["config"]["autoInjectCI"] = True
+
+        def switch(*args):
+            self.h.live.update(model=self.selection[1], effort=self.selection[2])
+
+        with (
+            patch.object(self.h, "cli", side_effect=switch),
+            patch.object(self.h, "call", wraps=self.h.call) as call,
+        ):
+            self.assertEqual(self.restore(source), 0)
+        self.assertNotIn("project.configure", [c.args[0] for c in call.call_args_list])
+        self.original["config"]["autoInjectCI"] = True
+        self.assert_original()
+
+    def test_legacy_partial_apply_with_model_synced_to_project(self):
+        self.snapshot_before_switch()
+        self.h.p["config"]["orchestrator"] = {
+            "agent": "claude-code", "agentConfig": {"model": self.goal[1]}
+        }
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_restore_does_not_read_rules_or_catalog(self):
+        core.setup(self.args)
+        with (
+            patch.object(core, "source_rules", side_effect=AssertionError),
+            patch.object(self.h, "catalog", side_effect=AssertionError),
+        ):
+            self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_backup_modes_and_symlink_refusal(self):
+        core.snapshot(self.original, self.desired, None, None)
+        source = self.backup()
+        if os.name == "posix":
+            self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(source.parent.stat().st_mode & 0o777, 0o700)
+        link = source.with_name("link.json")
+        link.symlink_to(source)
+        with self.assertRaisesRegex(core.Issue, "backup"):
+            self.restore(link)
+        outside = self.home / "outside.json"
+        outside.write_bytes(source.read_bytes())
+        with self.assertRaisesRegex(core.Issue, "backup"):
+            self.restore(outside)
+        for directory in (core.ROOT / "backups", core.ROOT):
+            moved = directory.rename(directory.with_name("moved"))
+            directory.symlink_to(moved, target_is_directory=True)
+            with self.assertRaises(core.Issue):
+                core.snapshot(self.original, self.desired, None, None)
+            with self.assertRaises(core.Issue):
+                self.restore(source)
+            directory.unlink()
+            moved.rename(directory)
+        self.assert_original()
+
+    def test_restore_refuses_unrelated_or_malformed_records(self):
+        core.setup(self.args)
+        source = self.backup()
+        record = json.loads(source.read_text())
+        for other in (dict(record, project="other"), dict(record, rootHash=core.digest("elsewhere"))):
+            source.write_text(json.dumps(other))
+            with self.assertRaisesRegex(core.Issue, "different project"):
+                self.restore(source)
+        for data in (
+            "{", "[]", "{}",
+            json.dumps(dict(record, before={"autoInjectCI": True})),
+            json.dumps(dict(record, oldSession={"id": "p-1", "selection": []})),
+            json.dumps(dict(record, targetSession=["missing fields"])),
+        ):
+            with self.subTest(data=data[:5]), self.assertRaises(core.Issue):
+                source.write_text(data)
+                self.restore(source)
+            self.assertEqual(self.h.p["config"], self.desired)
+            self.assertEqual(core.identity(self.h.live), self.goal)
+
+    def test_restore_rejects_managed_edit_even_if_chat_matches(self):
+        core.setup(self.args)
+        self.h.p["config"]["agentRules"] = "changed"
+        with self.assertRaisesRegex(core.Issue, "Managed fields changed"):
+            self.restore()
+        self.assertEqual(self.h.p["config"]["agentRules"], "changed")
+        self.assertEqual(core.identity(self.h.live), self.goal)
+
+    def test_local_and_project_guards(self):
+        with patch.object(self.h, "external", True), self.assertRaisesRegex(core.Issue, "local"):
+            core.setup(self.args)
+        self.args.project = "bad/id"
+        with self.assertRaisesRegex(core.Issue, "Unsupported project"):
+            core.setup(self.args)
+        self.assert_original()
+        self.assertFalse(core.ROOT.exists())
+
+    def test_stale_preview_when_chat_becomes_busy(self):
+        self.args.apply = False
+        core.setup(self.args)
+        self.h.live["activity"]["state"] = "working"
+        self.args.apply = True
+        with self.assertRaisesRegex(core.Issue, "new preview"):
+            core.setup(self.args)
+        self.assert_original()
+        self.assertFalse(core.ROOT.exists())
+
+    def test_apply_defers_busy_chat_but_verifies_settings(self):
+        self.h.live["status"] = "working"
+        with patch.object(self.h, "cli") as switch:
+            self.assertEqual(core.setup(self.args), 1)
+            switch.assert_not_called()
+        self.assertEqual(self.h.p["config"], self.desired)
+        self.assertIsNone(json.loads(self.backup().read_text())["oldSession"])
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_project_changed_before_snapshot(self):
+        changed = copy.deepcopy(self.original)
+        changed["config"]["autoInjectCI"] = True
+        with (
+            patch.object(self.h, "project", side_effect=[self.original, changed]),
+            self.assertRaisesRegex(core.Issue, "changed during preview"),
+        ):
+            core.setup(self.args)
+        self.assert_original()
+        self.assertFalse(core.ROOT.exists())
+
+    def test_chat_changed_before_submit(self):
+        with (
+            patch.object(core, "snapshot", side_effect=lambda *a: self.h.live.update(effort="max")),
+            self.assertRaisesRegex(core.Issue, "Chat changed"),
+        ):
+            core.setup(self.args)
+        self.assertEqual(self.h.p, self.original)
+        self.assertEqual(self.h.live["effort"], "max")
+
+    def test_session_must_still_belong_to_project(self):
+        with (
+            patch.object(self.h, "call", return_value={"session": dict(self.h.live, projectId="q")}),
+            self.assertRaisesRegex(core.Issue, "session changed"),
+        ):
+            core.setup(self.args)
+        self.assert_original()
+        self.assertFalse(core.ROOT.exists())
+
+    def test_final_read_catches_edit_after_switch(self):
+        switch = self.h.cli
+
+        def edit(*args):
+            switch(*args)
+            self.h.p["config"]["autoInjectCI"] = True
+
+        with (
+            patch.object(self.h, "cli", side_effect=edit),
+            self.assertRaisesRegex(core.Issue, "Final settings check failed"),
+        ):
+            core.setup(self.args)
+        self.assertEqual(self.restore(), 0)
+        self.original["config"]["autoInjectCI"] = True
+        self.assert_original()
+
+    def test_switch_first_refuses_concurrent_edit(self):
+        core.setup(self.args)
+        switch = self.h.cli
+
+        def edit(*args):
+            switch(*args)
+            self.h.p["config"]["agentRules"] = "newer"
+
+        with (
+            patch.object(self.h, "cli", side_effect=edit),
+            self.assertRaisesRegex(core.Issue, "Concurrent edit after chat change"),
+        ):
+            self.restore()
+        self.assertEqual(self.h.p["config"]["agentRules"], "newer")
+
+    def test_effort_only_switch_and_already_aligned(self):
+        core.ROOT.mkdir()
+        self.h.live["model"] = self.goal[1]
+        with patch.object(self.h, "cli") as switch:
+            core.align(self.h, self.original, "p-1", self.goal)
+            switch.assert_called_once_with("session", "switch", "p-1", "--effort", "high")
+            self.h.live["effort"] = self.goal[2]
+            core.align(self.h, self.original, "p-1", self.goal)
+            self.assertEqual(switch.call_count, 1)
+
+    def test_configure_failure_after_alias_switch_recovers_from_sync(self):
+        # The saved alias and the explicit Chat model must remain distinct.
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        self.h.p["config"]["orchestrator"] = {
+            "agent": "claude-code", "agentConfig": {"model": "opus", "effort": "xhigh"}
+        }
+        self.h.live["model"] = "claude-opus-5-4"
+        self.original = self.h.project("p")
+        self.selection = core.identity(self.h.live)
+        call = self.h.call
+
+        def fail(action, **kw):
+            if action == "project.configure":
+                self.assertEqual(core.identity(self.h.live), self.goal)
+                raise core.Issue("TimeoutExpired")
+            return call(action, **kw)
+
+        with (
+            patch.object(self.h, "catalog", return_value=(models, [])),
+            patch.object(self.h, "call", side_effect=fail),
+            self.assertRaisesRegex(core.Issue, "TimeoutExpired.*not written"),
+        ):
+            core.setup(self.args)
+        self.assertEqual(core.identity(self.h.live), self.goal)
+        self.assertEqual(core.saved(self.h.p["config"], "orchestrator")[1], self.goal[1])
+        self.assertEqual(self.restore(), 0)
+        self.assert_original()
+
+    def test_configure_error_with_unexpected_managed_state_protects_new_edits(self):
+        call = self.h.call
+
+        def fail(action, **kw):
+            if action == "project.configure":
+                self.h.p["config"]["agentRules"] = "newer"
+                raise core.Issue("CONFIG_CONFLICT")
+            return call(action, **kw)
+
+        with (
+            patch.object(self.h, "call", side_effect=fail),
+            self.assertRaisesRegex(core.Issue, "settings not written as requested"),
+        ):
+            core.setup(self.args)
+        with self.assertRaisesRegex(core.Issue, "Managed fields changed"):
+            self.restore()
+        self.assertEqual(self.h.p["config"]["agentRules"], "newer")
+        self.assertEqual(core.identity(self.h.live), self.selection)
+
+    def test_restore_rechecks_selection_after_snapshot_before_switch(self):
+        core.setup(self.args)
+        setup = self.h.project("p")
+        with (
+            patch.object(core, "snapshot", side_effect=lambda *a: self.h.live.update(effort="max")),
+            patch.object(self.h, "cli") as switch,
+            self.assertRaisesRegex(core.Issue, "Chat changed"),
+        ):
+            self.restore()
+        switch.assert_not_called()
+        self.assertEqual(self.h.p, setup)
+        self.assertEqual(self.h.live["effort"], "max")
+
+    def test_pending_sync_does_not_authorize_other_managed_edits(self):
+        core.setup(self.args)
+        source = self.backup()
+        with patch.object(self.h, "cli"):
+            self.assertEqual(self.restore(source), 1)
+        self.h.live.update(model="opus", effort="xhigh")
+        config = self.h.p["config"]
+        config["orchestrator"]["agentConfig"]["model"] = "opus"
+        config["agentRules"] = "changed separately"
+        with self.assertRaisesRegex(core.Issue, "Managed fields changed"):
+            self.restore(source)
+        self.assertEqual(config["agentRules"], "changed separately")
+
+    def test_original_hash_is_legacy_metadata_not_restore_authority(self):
+        core.setup(self.args)
+        source = self.backup()
+        record = json.loads(source.read_text())
+        self.assertEqual(record["originalHash"], core.digest(self.original["config"]))
+        self.h.p["config"]["agentRules"] = "changed"
+        record["originalHash"] = core.digest(core.capture(self.h.p["config"]))
+        source.write_text(json.dumps(record))
+        with self.assertRaisesRegex(core.Issue, "Managed fields changed"):
+            self.restore(source)
+
+    def test_configure_does_not_mask_guard_assertions(self):
+        with (
+            patch.object(self.h, "call", side_effect=AssertionError("unexpected child")),
+            self.assertRaisesRegex(AssertionError, "unexpected child"),
+        ):
+            core.write_config(self.h, self.original, self.desired)
+
+    def test_backup_schema_checked_before_planning_restore(self):
+        core.setup(self.args)
+        source = self.backup()
+        record = json.loads(source.read_text())
+        invalid = {
+            "project": 3,
+            "rootHash": False,
+            "expectedHash": [],
+            "originalHash": None,
+            "before": "settings",
+            "oldSession": None,
+            "targetSession": None,
+        }
+        self.assertEqual(set(record), set(invalid))
+        cases = {f"missing {k}": {n: v for n, v in record.items() if n != k} for k in invalid}
+        cases.update({f"invalid {k}": {**record, k: v} for k, v in invalid.items()})
+        cases.update({
+            "malformed digest": dict(record, expectedHash="partial"),
+            "missing selection": dict(record, oldSession={"id": "p-1"}),
+            "invalid target": dict(record, targetSession=["a", {}, "high"]),
+            "invalid rules": dict(record, before={"agentRules": []}),
+            "invalid switch": dict(record, before={"autoReview": 1}),
+            "invalid role": dict(record, before={"worker": "codex"}),
+            "invalid config": dict(record, before={"worker": {"agentConfig": False}}),
+            "invalid model": dict(record, before={"worker": {"agentConfig": {"model": []}}}),
+        })
+        with (
+            patch.object(core, "snapshot") as snapshot,
+            patch.object(self.h, "cli") as switch,
+            patch.object(core, "write_config") as write,
+        ):
+            for label, bad in cases.items():
+                with self.subTest(label=label), self.assertRaisesRegex(
+                    core.Issue, "Backup file is unreadable or incomplete"
+                ):
+                    source.write_text(json.dumps(bad))
+                    self.restore(source)
+            snapshot.assert_not_called()
+            write.assert_not_called()
+            switch.assert_not_called()

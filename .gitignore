@@ -1,0 +1,19 @@
+# Generated locally
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+# Machine-only state
+.env
+.env.*
+.ao/
+.orchalyst/
+.orch-policy/
+backups/
+.claude/settings.local.json
+.remember/
+.superpowers/

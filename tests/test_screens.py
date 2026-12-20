@@ -1,0 +1,244 @@
+"""Preview, confirmation and recovery with synthetic policy data."""
+
+import json
+import os
+import tempfile
+import unittest
+from argparse import Namespace
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from tests.test_cli import NextTurn
+from tests.test_policy import Fixture
+from orchalyst import core
+from orchalyst.app import screens
+
+
+class ScreenTests(unittest.TestCase):
+    def test_alignment_and_changes_are_carried_into_confirmation(self):
+        fixture = Fixture()
+        with patch.object(core, "Host", return_value=fixture):
+            without_alignment = screens.preview("p")
+            preview = screens.preview("p", align=True)
+            confirm = screens.open_page(preview.items[-1])
+
+        switch = next(line for line in preview.lines if line[0].startswith("Switch idle chat "))
+        self.assertIn(fixture.live["id"], switch[0])
+        self.assertEqual(switch[1], "warn")
+        self.assertIn(switch, confirm.lines)
+        self.assertFalse(any("Switch idle chat" in line for line, _ in without_alignment.lines))
+        for label in (
+            "Auto review PRs: off",
+            "Workers request a built-in review: off",
+            "Orchestrator instructions: managed block updated",
+        ):
+            self.assertIn((label, ""), preview.lines)
+            self.assertIn((label, ""), confirm.lines)
+
+    def test_restore_names_backup_date_and_warns_when_review_triggers_turn_on(self):
+        fixture = Fixture()
+        fixture.p["config"].update(autoReview=False, workersRequestReview=False)
+        timestamp = datetime(2026, 12, 2, 1, 23, 45, tzinfo=timezone.utc)
+        local_date = timestamp.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "p-20261202T012345123456Z.json"
+            original = {"autoReview": True, "workersRequestReview": True}
+            path.write_text(
+                json.dumps({
+                    "project": "p",
+                    "rootHash": core.digest(fixture.p["path"]),
+                    "expectedHash": core.digest(core.capture(fixture.p["config"])),
+                    "originalHash": core.digest(original),
+                    "before": original,
+                    "oldSession": None,
+                    "targetSession": None,
+                }),
+                encoding="utf-8",
+            )
+            os.utime(path, (0, 0))
+            with patch.object(core, "Host", return_value=fixture), patch.object(
+                core, "backup_dirs", return_value=[path.parent]
+            ):
+                entry = screens.backups("p").items[0]
+                self.assertEqual(entry.title, local_date)
+                self.assertIn(path.name, entry.hint)
+                preview = screens.open_page(entry)
+                confirm = screens.open_page(preview.items[-1])
+
+        for page in (preview, confirm):
+            self.assertIn(("Restore from backup: " + local_date, "strong"), page.lines)
+            self.assertIn(("WARNING: Auto review PRs: on", "warn"), page.lines)
+            self.assertIn(("WARNING: Workers request a built-in review: on", "warn"), page.lines)
+
+    def test_empty_projects_requires_success_on_all_hosts(self):
+        ready = {"host": "local", "projects": [], "warnings": []}
+        failed = {"host": "wsl:demo", "projects": [], "warnings": ["project ls: not running (exit 1)"]}
+        empty = ("No registered projects found.", "muted")
+        with patch.object(core, "inventory_rows", return_value=[ready, failed]):
+            page = screens.project_list()
+            self.assertNotIn(empty, page.lines)
+            self.assertIn(("Start Orchestrator on this host, then retry.", "muted"), page.lines)
+        with patch.object(core, "inventory_rows", return_value=[ready]):
+            self.assertIn(empty, screens.project_list().lines)
+
+    def test_error_remedies(self):
+        entry = screens.Entry("Backup", "", "preview", ("p", "/synthetic/backup.json"))
+        for exc, remedy in (
+            (core.Issue("Orchestrator CLI not found"), "Install Orchestrator"),
+            (core.Issue("call project.get: not running (exit 1)"), "Start Orchestrator"),
+            (json.JSONDecodeError("Invalid JSON", "", 0), "Choose a readable backup"),
+        ):
+            with self.subTest(remedy=remedy):
+                page = screens.error_page(exc, entry)
+                (hint,) = (line for line, style in page.lines if style == "muted")
+                self.assertTrue(hint.startswith(remedy))
+
+    def test_apply_failure_reports_written_backup(self):
+        fixture = Fixture()
+        with tempfile.TemporaryDirectory() as temp, patch.object(
+            core, "ROOT", Path(temp)
+        ), patch.object(core, "Host", return_value=fixture), patch.object(
+            core, "write_config", side_effect=core.Issue("Synthetic write refused.")
+        ):
+            preview = screens.preview("p")
+            confirmation = screens.open_page(preview.items[-1])
+            apply = confirmation.items[-1]
+            with self.assertRaises(screens.ApplyFailure) as failure:
+                screens.open_page(apply)
+            error = screens.error_page(failure.exception, apply)
+            (backup,) = (Path(temp) / "backups").glob("*.json")
+            self.assertEqual(error.title, "Unable to complete")
+            self.assertIn(("Backup written: " + str(backup), "warn"), error.lines)
+
+    def test_apply_heading_reflects_setup_and_restore_status(self):
+        for action in ("setup", "restore"):
+            for result, heading in ((0, "Saved"), (1, "Incomplete")):
+                with self.subTest(action=action, result=result), patch.object(
+                    core, "setup", return_value=result
+                ) as setup:
+                    args = Namespace(project="p", action=action, apply=False)
+                    entry = screens.Entry("Apply " + action, "", "apply", args)
+                    receipt = screens.open_page(entry)
+                    setup.assert_called_once_with(Namespace(project="p", action=action, apply=True))
+                    self.assertEqual(receipt.title, f"{heading}  /  p")
+
+    def test_incomplete_receipt_shows_whether_the_engine_saved_or_withheld(self):
+        pending = core.pending_message("p")
+        busy = Fixture()
+        busy.live.update(status="working", activity={"state": "active"})
+        cases = (
+            ("saved, busy chat", busy, {}, [
+                ("Chat p-1 not switched: busy, unavailable or would require changing agent", "warn"),
+                ("Project settings saved and verified.", "warn"),
+                ("Recheck the chat after its next turn, or switch it yourself.", "muted"),
+            ]),
+            ("saved, switch pending", Fixture(), {"align": lambda *args, **kwargs: False}, [
+                ("Settings saved and verified.", "warn"), (pending, "warn"),
+            ]),
+            ("withheld, switch pending", Fixture(), {
+                "read_pending": lambda marker: {"record": 1},
+                "reconcile_pending": lambda record, live: (True, None),
+            }, [
+                (pending, "warn"),
+                ("Project settings not saved yet. Waiting for the chat switch to become visible.", "warn"),
+            ]),
+        )
+        for name, fixture, engine, expected in cases:
+            args = Namespace(project="p", action="setup", align_idle=True, apply=False)
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp, ExitStack() as stack:
+                stack.enter_context(patch.object(core, "ROOT", Path(temp)))
+                stack.enter_context(patch.object(core, "Host", return_value=fixture))
+                for attribute, value in engine.items():
+                    stack.enter_context(patch.object(core, attribute, value))
+                receipt = screens.apply(args)
+                self.assertEqual(receipt.title, "Incomplete  /  p")
+                for line in expected:
+                    self.assertIn(line, receipt.lines)
+                text = [line for line, _ in receipt.lines]
+                saved = name.startswith("saved")
+                self.assertEqual(any("saved and verified" in line for line in text), saved)
+                self.assertEqual(any(line.startswith("Backup written: ") for line in text), saved)
+                self.assertEqual(("Workers request a built-in review: off", "") in receipt.lines, saved)
+                self.assertFalse([line for line in text if " = " in line or line.startswith("note:")])
+                self.assertFalse([line for line in text if "APPLY" in line or "Chat alignment" in line])
+
+    def test_withheld_receipt_does_not_show_planned_settings_as_applied(self):
+        class Recorded(NextTurn):
+            writes = 0
+            reads = 0
+            busy_after = None
+
+            def call(self, action, **kw):
+                if action == "session.get":
+                    self.reads += 1
+                    if self.busy_after is not None and self.reads > self.busy_after:
+                        return {"session": {**self.live, "status": "working", "activity": {"state": "active"}}}
+                if action == "project.configure":
+                    self.writes += 1
+                return super().call(action, **kw)
+
+        def queued_restore(fixture, temp):
+            # An aligned setup that lands at once, then a restore whose switch waits for a turn.
+            with patch.object(NextTurn, "cli", Fixture.cli):
+                screens.apply(Namespace(project="p", action="setup", align_idle=True, apply=False))
+            assert not fixture.p["config"].get("autoReview") and not fixture.p["config"].get("workersRequestReview")
+            (backup,) = (Path(temp) / "backups").glob("*.json")
+            return Namespace(project="p", action="restore", backup=str(backup), align_idle=True, apply=False)
+
+        def busy_at_preflight(fixture, temp):
+            # Both triggers are on; the chat turns busy after the plan reads it.
+            fixture.busy_after = 1
+            return Namespace(project="p", action="setup", align_idle=True, apply=False)
+
+        cases = (
+            ("restore waiting for a switch", queued_restore,
+             "Settings not saved. Wait for the chat switch before retrying.",
+             ("WARNING: Auto review PRs: on", "WARNING: Workers request a built-in review: on")),
+            ("setup deferred at preflight", busy_at_preflight,
+             "Settings unchanged. Idle chat deferred (busy).",
+             ("Auto review PRs: off", "Workers request a built-in review: off",
+              "Orchestrator instructions: managed block updated")),
+        )
+        for name, prepare, outcome, planned in cases:
+            fixture = Recorded()
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp, patch.object(
+                core, "ROOT", Path(temp)
+            ), patch.object(core, "Host", return_value=fixture):
+                args = prepare(fixture, temp)
+                before, writes = json.loads(json.dumps(fixture.p["config"])), fixture.writes
+                receipt = screens.apply(args)
+                self.assertEqual(fixture.p["config"], before)
+                self.assertEqual(fixture.writes, writes)
+                text = [line for line, _ in receipt.lines]
+                self.assertEqual(receipt.title, "Incomplete  /  p")
+                self.assertIn((outcome, "warn"), receipt.lines)
+                self.assertIn(
+                    ("Proposed changes not applied. Project settings are unchanged.", "warn"),
+                    receipt.lines,
+                )
+                self.assertTrue([line for line in text if line.startswith("Backup written: ")])
+                for label in planned:
+                    self.assertNotIn(label, text)
+                self.assertFalse([line for line in text if line.startswith("Switch idle chat")])
+                self.assertNotIn("Existing conversations may need an idle refresh for new rules.", text)
+                if name.startswith("restore"):
+                    self.assertIn((core.pending_message("p"), "warn"), receipt.lines)
+                    self.assertTrue([line for line in text if line.startswith("Switch pending: idle chat p-1 ")])
+                else:
+                    self.assertFalse([line for line in text if "idle chat p-1" in line])
+
+    def test_receipt_warns_when_a_restore_turns_a_review_trigger_on(self):
+        def restore(args, buf, *, on_start=None):
+            buf.write("p restore APPLY\n  workersRequestReview = True\n  verified complete project config\n")
+            return 0
+
+        args = Namespace(project="p", action="restore", apply=False)
+        with patch.object(screens, "setup_output", side_effect=restore):
+            receipt = screens.apply(args)
+        self.assertEqual(receipt.title, "Saved  /  p")
+        self.assertEqual(receipt.lines[:2], [
+            ("WARNING: Workers request a built-in review: on", "warn"),
+            ("Project settings saved and verified.", ""),
+        ])

@@ -1,0 +1,28 @@
+name: Bug report
+description: Report an unexpected result.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic data. Omit credentials, backups, private instructions, real hostnames and session data.
+  - type: textarea
+    id: field_1
+    attributes:
+      label: What happened
+      description: Include the command or screen, actual behavior and expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: field_2
+    attributes:
+      label: Steps to reproduce
+      description: Use a small example with synthetic names.
+    validations:
+      required: true
+  - type: textarea
+    id: field_3
+    attributes:
+      label: Environment
+      description: Include the OS, terminal, Python, Orchestrator and orchalyst versions.
+    validations:
+      required: true
