@@ -462,5 +462,10 @@ def open_page(item: Entry, *, on_apply_start=None):
 
 
 def host_label():
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return os.environ["WSL_DISTRO_NAME"]
     # platform.node() starts "cmd /c ver" on Windows before Python 3.12.
-    return os.environ.get("WSL_DISTRO_NAME") or socket.gethostname() or "Local"
+    try:
+        return socket.gethostname() or "Local"
+    except OSError:
+        return "Local"

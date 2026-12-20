@@ -252,5 +252,13 @@ class HostLabelTests(unittest.TestCase):
             patch("platform.uname", side_effect=AssertionError("starts a process on Windows")),
         ):
             self.assertEqual(screens.host_label(), "demo")
+        # A failed lookup must not break the header.
+        with (
+            patch.dict(os.environ, {"WSL_DISTRO_NAME": ""}),
+            patch("socket.gethostname", side_effect=OSError("lookup failed")),
+        ):
+            self.assertEqual(screens.host_label(), "Local")
+        with patch.dict(os.environ, {"WSL_DISTRO_NAME": ""}), patch("socket.gethostname", return_value=""):
+            self.assertEqual(screens.host_label(), "Local")
         with patch.dict(os.environ, {"WSL_DISTRO_NAME": "Demo"}):
             self.assertEqual(screens.host_label(), "Demo")
