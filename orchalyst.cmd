@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 set "APP=%~dp0orchalyst.pyz"
 if not exist "%APP%" set "APP=%USERPROFILE%\.orchalyst\orchalyst.pyz"
 if not exist "%APP%" (

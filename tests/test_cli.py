@@ -1,5 +1,6 @@
 """Exercise the CLI in process, with only the synthetic ao on PATH."""
 
+import copy
 import io
 import json
 import os
@@ -10,7 +11,7 @@ from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.helpers import FAKE_AO, HOSTILE, temp_env
+from tests.helpers import FAKE_AO, HOSTILE, temp_env, written
 from orchalyst import cli, core
 from tests.test_policy import Fixture, catalog
 
@@ -34,6 +35,14 @@ class NextTurn(Fixture):
         role = self.p["config"].setdefault("orchestrator", {"agent": "claude-code"})
         role.setdefault("agentConfig", {})["model"] = model
 
+
+
+class Snapshots(NextTurn):
+    """Return a separate copy for each session read, as the daemon's JSON responses are."""
+
+    def call(self, action, **kw):
+        result = super().call(action, **kw)
+        return copy.deepcopy(result) if action == "session.get" else result
 
 class CliTests(unittest.TestCase):
     def setUp(self):
@@ -293,7 +302,7 @@ class CliTests(unittest.TestCase):
                 out, err = self.invoke(3, "setup", "p", "--align-idle", "--apply")
                 self.assertIn(reason, err)
                 self.assertNotIn("private", out + err)
-                self.assertFalse(core.ROOT.exists())
+                self.assertEqual(written(core.ROOT), [])
         for call in self.calls():
             self.assertNotIn(call[:2], (["call", "project.configure"], ["session", "switch"]))
 
@@ -497,6 +506,78 @@ class CliTests(unittest.TestCase):
             self.assertIsNone(h.pending)
             self.assertEqual(core.identity(h.live), old)
 
+    def test_turn_before_submission_cannot_clear_a_queued_switch(self):
+        h = Snapshots()
+        h.live["lastCompletedTurnId"] = "turn-1"
+        old = core.identity(h.live)
+        queue = h.cli
+
+        def turn_then_queue(*args):
+            # The record on disk at submission protects by selection alone.
+            (marker,) = core.ROOT.glob("pending-*.json")
+            submitted = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertFalse({"turn", core.TURN_AFTER_SWITCH} & submitted.keys())
+            # A user turn completes after the eligibility read, before the switch is submitted.
+            h.live["lastCompletedTurnId"] = "turn-2"
+            queue(*args)
+
+        with patch.object(core, "Host", return_value=h):
+            with patch.object(h, "cli", side_effect=turn_then_queue):
+                self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            marker = next(core.ROOT.glob("pending-*.json"))
+            record = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertEqual(record[core.TURN_AFTER_SWITCH], core.completed_turn(h.live))
+            self.assertNotIn("turn", record)
+            saved = copy.deepcopy(h.p)
+            out = self.assert_pending("restore", "p", str(source), "--align-idle", "--apply")
+            self.assertNotIn("completed a turn", out)
+            self.assertEqual(h.p, saved)
+            self.assertEqual(json.loads(marker.read_text(encoding="utf-8")), record)
+            self.assertEqual(core.identity(h.live), old)
+            h.next_turn()
+            h.live["lastCompletedTurnId"] = "turn-3"
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(core.reconcile_pending(record, h.live), (False, record["sync"]))
+            self.assertIn("the switch landed", out.getvalue())
+
+    def test_a_turn_recorded_by_an_earlier_build_never_clears_protection(self):
+        h = Snapshots()
+        h.live["lastCompletedTurnId"] = "turn-1"
+        old = core.identity(h.live)
+        with patch.object(core, "Host", return_value=h):
+            self.assert_pending("setup", "p", "--align-idle", "--apply")
+            source = next(core.ROOT.glob("backups/*.json"))
+            marker = next(core.ROOT.glob("pending-*.json"))
+            # The earlier build stored the turn read before submission under "turn".
+            current = json.loads(marker.read_text(encoding="utf-8"))
+            legacy = {k: v for k, v in current.items() if k != core.TURN_AFTER_SWITCH}
+            legacy["turn"] = core.completed_turn({"lastCompletedTurnId": "turn-1"})
+            marker.write_text(json.dumps(legacy), encoding="utf-8")
+            # Another turn completes, but the queued switch has not landed yet.
+            h.live["lastCompletedTurnId"] = "turn-2"
+            saved = copy.deepcopy(h.p)
+            out = self.assert_pending("restore", "p", str(source), "--align-idle", "--apply")
+            self.assertNotIn("completed a turn", out)
+            self.assertEqual(h.p, saved)
+            self.assertEqual(json.loads(marker.read_text(encoding="utf-8")), legacy)
+            self.assertEqual(core.identity(h.live), old)
+            h.next_turn()
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(core.reconcile_pending(legacy, h.live), (False, legacy["sync"]))
+
+    def test_unknown_switch_outcome_keeps_selection_only_protection(self):
+        h = Snapshots()
+        h.live["lastCompletedTurnId"] = "turn-1"
+        timeout = subprocess.TimeoutExpired("ao", 5)
+        with patch.object(core, "Host", return_value=h), patch.object(h, "cli", side_effect=timeout):
+            _, err = self.invoke(3, "setup", "p", "--align-idle", "--apply")
+        self.assertIn("Switch outcome unknown", err)
+        record = json.loads(next(core.ROOT.glob("pending-*.json")).read_text(encoding="utf-8"))
+        self.assertFalse({"turn", core.TURN_AFTER_SWITCH} & record.keys())
+        h.live["lastCompletedTurnId"] = "turn-2"
+        self.assertEqual(core.reconcile_pending(record, h.live), (True, None))
+
     def test_changed_selection_reconciles_but_never_overrides_the_new_chat(self):
         h = NextTurn()
         with patch.object(core, "Host", return_value=h):
@@ -639,7 +720,7 @@ class CliTests(unittest.TestCase):
         with patch.object(core, "Host", return_value=h):
             out, _ = self.invoke(0, "clear-pending", "p", "--apply")
             self.assertIn("No pending record", out)
-            self.assertFalse(core.ROOT.exists())
+            self.assertEqual(written(core.ROOT), [])
             self.assert_pending("setup", "p", "--align-idle", "--apply")
             marker = next(core.ROOT.glob("pending-*.json"))
             h.live["id"] = "p-2"

@@ -2,14 +2,18 @@
 
 import copy
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
+import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .text import print_line
@@ -897,6 +901,18 @@ def backup_dirs():
             yield directory
 
 
+def private_dir(path):
+    """Create a missing folder with exactly owner access. An existing folder is left as it is."""
+    try:
+        path.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        return
+    if sys.platform != "win32":
+        # mkdir honors the umask, and a new folder without owner write access, such as one
+        # created under umask 0277, would block every later apply.
+        os.chmod(path, 0o700)
+
+
 def write_private(file, record):
     with os.fdopen(
         os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8"
@@ -910,8 +926,8 @@ def snapshot(p, new, old_session, desired):
     directory = ROOT / "backups"
     if ROOT.is_symlink() or directory.is_symlink():
         raise Issue("Refusing to write a backup through a symlink.")
-    ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory.mkdir(mode=0o700, exist_ok=True)
+    private_dir(ROOT)
+    private_dir(directory)
     tag = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     file = directory / (p["id"] + "-" + tag + ".json")
     record = {
@@ -956,9 +972,9 @@ def align(h, p, sid, goal, expected=None, *, record=None, pending=None):
     marker = pending_path(p, s)
     if record is None:
         record = switch_record(original, goal, p["config"], p["config"])
-    turn = completed_turn(s)
-    if turn:
-        record["turn"] = turn
+    # A turn read before the switch is submitted proves nothing about the queued request,
+    # so the first record protects by selection alone.
+    record.pop(TURN_AFTER_SWITCH, None)
     # The daemon can queue the request even if the command times out or is interrupted.
     save_pending(marker, record, pending)
     try:
@@ -966,7 +982,8 @@ def align(h, p, sid, goal, expected=None, *, record=None, pending=None):
             h.cli("session", "switch", sid, "--effort", goal[2])
         else:
             h.cli("session", "switch", sid, "--model", goal[1], "--effort", goal[2])
-        selection = identity(current_session(h, p["id"], sid))
+        after = current_session(h, p["id"], sid)
+        selection = identity(after)
     except ChatBusy:
         # A refused rollback may still need the previous switch's exact sync proof.
         if pending:
@@ -981,8 +998,27 @@ def align(h, p, sid, goal, expected=None, *, record=None, pending=None):
         print_line("  verified idle chat", sid, describe(goal))
         return True
     if selection == original:
+        add_turn_evidence(marker, record, completed_turn(after))
         return False
     raise Issue(f"{sid}: unexpected chat selection after switch. Recheck before retry.")
+
+
+# Earlier builds stored a turn read before the switch was sent under "turn". That field
+# stays in the record for exact comparisons and recovery, but never clears protection.
+TURN_AFTER_SWITCH = "turnAfterSwitch"
+
+
+def add_turn_evidence(marker, record, turn):
+    """Let a turn completed after this readback clear the queued switch's protection."""
+    if not turn:
+        return
+    try:
+        save_pending(marker, {**record, TURN_AFTER_SWITCH: turn}, record)
+    except Issue:
+        # The record without a turn stays, so only a selection change clears it.
+        print_line("  note: Pending record kept without turn evidence.", marker)
+        return
+    record[TURN_AFTER_SWITCH] = turn
 
 
 def synced_defaults(config, goal):
@@ -997,6 +1033,149 @@ def synced_defaults(config, goal):
 def pending_path(p, live):
     key = digest([p["id"], p.get("path"), live["id"]])
     return ROOT / ("pending-" + key + ".json")
+
+
+# Windows locks are mandatory over their byte range, so lock a byte past the holder note.
+LOCK_OFFSET = 1 << 20
+
+
+def lock_path(pid):
+    return ROOT / ("apply-" + digest(pid) + ".lock")
+
+
+def lock_issue(lock, reason):
+    return Issue(f"{reason}: {lock}. Nothing was changed.")
+
+
+def take_lock(fd):
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def release_lock(fd):
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def contended(exc):
+    if sys.platform == "win32":
+        return exc.errno in (errno.EACCES, errno.EDEADLK)
+    return isinstance(exc, BlockingIOError)
+
+
+NOTE_TIME = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def lock_note(fd):
+    """Read the last holder note. It can be absent, partial or stale, so it is never proof."""
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        note = json.loads(os.read(fd, 4096).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(note, dict):
+        return None
+    holder, since = note.get("pid"), note.get("since")
+    if type(holder) is not int or not 0 < holder < 1 << 32:
+        return None
+    if not isinstance(since, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", since):
+        return None
+    try:
+        dt.datetime.strptime(since, NOTE_TIME)
+    except ValueError:  # An impossible date or time, such as February 29 of a common year.
+        return None
+    return f"process {holder}, started {since}"
+
+
+def open_lock(lock):
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        return os.open(lock, flags, 0o600)
+    except PermissionError:
+        if sys.platform == "win32":
+            raise
+    # A file of this user's with no group or other access, such as one created under umask
+    # 0277, is repaired in place so every apply keeps locking the same file.
+    found = os.lstat(lock)
+    if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o077:
+        raise PermissionError(lock)
+    os.chmod(lock, 0o600)
+    return os.open(lock, flags, 0o600)
+
+
+@contextmanager
+def apply_lock(pid):
+    """Hold this project's apply lock across one whole apply.
+
+    The operating system releases the lock when its process exits, crash included, so a
+    leftover lock file never blocks a later apply and nothing has to guess at staleness.
+    """
+    lock = lock_path(pid)
+    try:
+        if ROOT.is_symlink() or lock.is_symlink():
+            raise lock_issue(lock, "Refusing a symlink in the apply lock path")
+        private_dir(ROOT)
+        fd = open_lock(lock)
+    except PermissionError:
+        raise lock_issue(
+            lock, "Cannot open the apply lock. Make it readable and writable by your user only (chmod 600)"
+        ) from None
+    except OSError:
+        raise lock_issue(lock, "Cannot open the apply lock") from None
+    try:
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, os.lstat(lock)):
+                raise lock_issue(lock, "Expected a regular apply lock file")
+            # The creating open honors the umask; set exactly owner read and write.
+            if sys.platform != "win32" and stat.S_IMODE(opened.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
+            take_lock(fd)
+        except OSError as exc:
+            if not contended(exc):
+                raise lock_issue(lock, "Cannot take the apply lock") from None
+            note = lock_note(fd)
+            raise Issue(
+                f"Another orchalyst apply for {pid} is in progress on this host. "
+                "Wait for it to finish, then preview again. Nothing was changed."
+                + (
+                    f" Its lock file last recorded {note}; confirm that process is still an "
+                    "orchalyst apply before you stop it."
+                    if note
+                    else ""
+                )
+            ) from None
+        try:
+            os.ftruncate(fd, 0)
+            os.lseek(fd, 0, os.SEEK_SET)
+            since = dt.datetime.now(dt.timezone.utc).strftime(NOTE_TIME)
+            os.write(fd, json.dumps({"pid": os.getpid(), "since": since}).encode("utf-8"))
+        except OSError:
+            pass  # The note only describes the holder to a waiting apply.
+        try:
+            yield lock
+        finally:
+            try:
+                os.ftruncate(fd, 0)  # A finished holder leaves no note behind.
+            except OSError:
+                pass
+            release_lock(fd)
+    finally:
+        os.close(fd)
 
 
 def record_issue(marker, reason):
@@ -1106,7 +1285,7 @@ def reconcile_pending(record, live):
         if "target" not in record:
             # For legacy records restore_plan verifies the exact transition.
             sync = record["sync"]
-    elif turn and record.get("turn") and turn != record["turn"]:
+    elif turn and record.get(TURN_AFTER_SWITCH) and turn != record[TURN_AFTER_SWITCH]:
         reason = "the chat completed a turn"
     else:
         return True, None
@@ -1221,6 +1400,16 @@ def restore_plan(p, live, args, pending_sync=None):
 
 
 def setup(args):
+    """Preview without locking. An apply holds the project's apply lock throughout."""
+    if not getattr(args, "apply", False):
+        return run_setup(args)
+    if not valid_project(args.project):
+        raise Issue("Unsupported project id")
+    with apply_lock(args.project):
+        return run_setup(args)
+
+
+def run_setup(args):
     h = Host()
     if h.external:
         raise Issue("Setup is local only.")

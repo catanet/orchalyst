@@ -344,6 +344,15 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertCountEqual(commands, [discover, "uv run --no-project --python 3.10 " + discover])
 
 
+class LauncherTests(unittest.TestCase):
+    def test_launcher_keeps_exclamation_marks_in_paths(self):
+        # A caller's cmd /V:ON would otherwise expand !name! inside %~dp0 and PATH matches.
+        data = (ROOT / "orchalyst.cmd").read_bytes()
+        lines = data.split(b"\r\n")
+        self.assertEqual(lines[:2], [b"@echo off", b"setlocal DisableDelayedExpansion"])
+        self.assertNotIn(b"!", data)
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+
 class VersionDocsTests(unittest.TestCase):
     def test_changelog_has_a_section_for_the_version(self):
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")

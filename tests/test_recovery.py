@@ -10,7 +10,7 @@ import unittest
 from contextlib import ExitStack, redirect_stdout
 from unittest.mock import patch
 
-from tests.helpers import temp_env
+from tests.helpers import temp_env, written
 from orchalyst import core
 from tests.test_policy import Fixture, catalog
 
@@ -48,7 +48,7 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(core, "snapshot", side_effect=OSError), self.assertRaises(OSError):
             core.setup(self.args)
         self.assert_original()
-        self.assertFalse(core.ROOT.exists())
+        self.assertEqual(written(core.ROOT), [])
         self.assertEqual(core.setup(self.args), 0)
         self.assertEqual(self.restore(), 0)
         self.assert_original()
@@ -375,7 +375,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(core.Issue, "Unsupported project"):
             core.setup(self.args)
         self.assert_original()
-        self.assertFalse(core.ROOT.exists())
+        self.assertEqual(written(core.ROOT), [])
 
     def test_stale_preview_when_chat_becomes_busy(self):
         self.args.apply = False
@@ -385,7 +385,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(core.Issue, "new preview"):
             core.setup(self.args)
         self.assert_original()
-        self.assertFalse(core.ROOT.exists())
+        self.assertEqual(written(core.ROOT), [])
 
     def test_apply_defers_busy_chat_but_verifies_settings(self):
         self.h.live["status"] = "working"
@@ -406,7 +406,7 @@ class RecoveryTests(unittest.TestCase):
         ):
             core.setup(self.args)
         self.assert_original()
-        self.assertFalse(core.ROOT.exists())
+        self.assertEqual(written(core.ROOT), [])
 
     def test_chat_changed_before_submit(self):
         with (
@@ -424,7 +424,7 @@ class RecoveryTests(unittest.TestCase):
         ):
             core.setup(self.args)
         self.assert_original()
-        self.assertFalse(core.ROOT.exists())
+        self.assertEqual(written(core.ROOT), [])
 
     def test_final_read_catches_edit_after_switch(self):
         switch = self.h.cli
