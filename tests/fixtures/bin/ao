@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Read only synthetic state provided by the test and persist its simulated writes."""
+
+import json
+import sys
+from pathlib import Path
+
+home = Path.home()
+path = home / "fake-ao.json"
+state = json.loads(path.read_text(encoding="utf-8"))
+args = sys.argv[1:]
+with (home / "calls.jsonl").open("a", encoding="utf-8") as log:
+    print(json.dumps(args), file=log)
+
+if state.get("failure"):
+    print(state["failure"], file=sys.stderr)
+    sys.exit(1)
+if state.get("invalid"):
+    print("invalid response")
+    sys.exit(0)
+
+projects = state["projects"]
+sessions = state["sessions"]
+if args == ["project", "ls", "--json"]:
+    result = {"projects": list(projects.values())}
+elif args == ["actions", "show", "project.configure"]:
+    result = state["schema"]
+elif args[:2] == ["session", "switch"]:
+    assert "--force" not in args
+    session = next(s for s in sessions if s["id"] == args[2])
+    if "--model" in args:
+        session["model"] = args[args.index("--model") + 1]
+    session["effort"] = args[args.index("--effort") + 1]
+    result = {}
+elif args[0] == "call" and args[2:] == ["--input", "-"]:
+    action = args[1]
+    data = json.load(sys.stdin)
+    if action == "project.get":
+        result = {"status": "ok", "project": projects[data["id"]]}
+    elif action == "session.list":
+        result = {"sessions": sessions}
+    elif action == "session.get":
+        result = {"session": next(s for s in sessions if s["id"] == data["sessionId"])}
+    elif action == "agent.models":
+        agent = data["agent"]
+        result = {"agentId": agent, "models": state["models"][agent]}
+    elif action == "session.reviews":
+        result = {"reviews": state.get("reviews", [])}
+    elif action == "project.configure":
+        project = projects[data["id"]]
+        assert data.get("baseRevision") == project.get("configRevision")
+        project["config"] = data["config"]
+        result = {}
+    else:
+        sys.exit("Unexpected action")
+else:
+    sys.exit("Unexpected invocation")
+
+if args[:2] in (["call", "project.configure"], ["session", "switch"]):
+    path.write_text(json.dumps(state), encoding="utf-8")
+print(json.dumps(result))

@@ -1,0 +1,28 @@
+name: Platform check
+description: Report a platform or terminal compatibility check.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic data. Omit credentials, backups, private instructions, real hostnames and session data.
+  - type: textarea
+    id: field_1
+    attributes:
+      label: Environment
+      description: Give the OS, shell, Python version and type of installation.
+    validations:
+      required: true
+  - type: textarea
+    id: field_2
+    attributes:
+      label: What you checked
+      description: List the commands you ran and whether you used a terminal, WSL or SSH.
+    validations:
+      required: true
+  - type: textarea
+    id: field_3
+    attributes:
+      label: Result
+      description: Describe installation, keyboard behavior and any unexpected output.
+    validations:
+      required: true

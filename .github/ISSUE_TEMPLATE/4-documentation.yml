@@ -1,0 +1,28 @@
+name: Documentation
+description: Identify an unclear or outdated instruction.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic data. Omit credentials, backups, private instructions, real hostnames and session data.
+  - type: textarea
+    id: field_1
+    attributes:
+      label: Page or command
+      description: Which page, heading or command needs work?
+    validations:
+      required: true
+  - type: textarea
+    id: field_2
+    attributes:
+      label: Problem
+      description: What did you expect to learn?
+    validations:
+      required: true
+  - type: textarea
+    id: field_3
+    attributes:
+      label: Proposed wording
+      description: Suggest an example or correction.
+    validations:
+      required: false

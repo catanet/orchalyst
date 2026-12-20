@@ -1,0 +1,105 @@
+<svg class="rich-terminal" viewBox="0 0 1043 391.59999999999997" xmlns="http://www.w3.org/2000/svg">
+    <!-- Generated with Rich https://www.textualize.io -->
+    <style>
+
+    
+    
+
+    .orch-matrix {
+        font-family: Fira Code, monospace;
+        font-size: 20px;
+        line-height: 24.4px;
+        font-variant-east-asian: full-width;
+    }
+
+    .orch-title {
+        font-size: 18px;
+        font-weight: bold;
+        font-family: arial;
+    }
+
+    .orch-r1 { fill: #ff5968;font-weight: bold }
+.orch-r2 { fill: #f6f1f3;font-weight: bold }
+.orch-r3 { fill: #c5c8c6 }
+.orch-r4 { fill: #c5c8c6;font-weight: bold }
+.orch-r5 { fill: #ffffff;font-weight: bold }
+.orch-r6 { fill: #fcdce2;font-weight: bold }
+.orch-r7 { fill: #a1a1aa;font-weight: bold }
+    </style>
+
+    <defs>
+    <clipPath id="orch-clip-terminal">
+      <rect x="0" y="0" width="1023.8" height="340.59999999999997" />
+    </clipPath>
+    <clipPath id="orch-line-0">
+    <rect x="0" y="1.5" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-1">
+    <rect x="0" y="25.9" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-2">
+    <rect x="0" y="50.3" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-3">
+    <rect x="0" y="74.7" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-4">
+    <rect x="0" y="99.1" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-5">
+    <rect x="0" y="123.5" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-6">
+    <rect x="0" y="147.9" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-7">
+    <rect x="0" y="172.3" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-8">
+    <rect x="0" y="196.7" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-9">
+    <rect x="0" y="221.1" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-10">
+    <rect x="0" y="245.5" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-11">
+    <rect x="0" y="269.9" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-12">
+    <rect x="0" y="294.3" width="1024.8" height="24.65"/>
+            </clipPath>
+<clipPath id="orch-line-13">
+    <rect x="0" y="318.7" width="1024.8" height="24.65"/>
+            </clipPath>
+    </defs>
+
+    <rect fill="#292929" stroke="rgba(255,255,255,0.35)" stroke-width="1" x="1" y="1" width="1041" height="389.6" rx="8"/><text class="orch-title" fill="#c5c8c6" text-anchor="middle" x="520" y="27">orchalyst</text>
+            <g transform="translate(26,22)">
+            <circle cx="0" cy="0" r="7" fill="#ff5f57"/>
+            <circle cx="22" cy="0" r="7" fill="#febc2e"/>
+            <circle cx="44" cy="0" r="7" fill="#28c840"/>
+            </g>
+        
+    <g transform="translate(9, 41)" clip-path="url(#orch-clip-terminal)">
+    <rect fill="#301a21" x="0" y="1.5" width="61" height="24.65" shape-rendering="crispEdges"/><rect fill="#301a21" x="61" y="1.5" width="146.4" height="24.65" shape-rendering="crispEdges"/><rect fill="#301a21" x="207.4" y="1.5" width="207.4" height="24.65" shape-rendering="crispEdges"/><rect fill="#301a21" x="414.8" y="1.5" width="597.8" height="24.65" shape-rendering="crispEdges"/><rect fill="#87243a" x="0" y="74.7" width="48.8" height="24.65" shape-rendering="crispEdges"/><rect fill="#87243a" x="48.8" y="74.7" width="378.2" height="24.65" shape-rendering="crispEdges"/><rect fill="#87243a" x="427" y="74.7" width="427" height="24.65" shape-rendering="crispEdges"/><rect fill="#87243a" x="854" y="74.7" width="158.6" height="24.65" shape-rendering="crispEdges"/><rect fill="#301a21" x="0" y="318.7" width="1012.6" height="24.65" shape-rendering="crispEdges"/>
+    <g class="orch-matrix">
+    <text class="orch-r1" x="0" y="20" textLength="61" clip-path="url(#orch-line-0)">&#160;&#160;◆&#160;&#160;</text><text class="orch-r2" x="61" y="20" textLength="146.4" clip-path="url(#orch-line-0)">orchalyst&#160;&#160;&#160;</text><text class="orch-r2" x="207.4" y="20" textLength="207.4" clip-path="url(#orch-line-0)">v1.0.0&#160;&#160;&#160;/&#160;&#160;&#160;demo</text><text class="orch-r3" x="1024.8" y="20" textLength="12.2" clip-path="url(#orch-line-0)">
+</text><text class="orch-r4" x="0" y="44.4" textLength="1012.6" clip-path="url(#orch-line-1)">&#160;&#160;Home&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r3" x="1024.8" y="44.4" textLength="12.2" clip-path="url(#orch-line-1)">
+</text><text class="orch-r3" x="1024.8" y="68.8" textLength="12.2" clip-path="url(#orch-line-2)">
+</text><text class="orch-r5" x="0" y="93.2" textLength="48.8" clip-path="url(#orch-line-3)">&#160;&#160;›&#160;</text><text class="orch-r5" x="48.8" y="93.2" textLength="378.2" clip-path="url(#orch-line-3)">Projects&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r6" x="427" y="93.2" textLength="427" clip-path="url(#orch-line-3)">&#160;Check&#160;settings&#160;and&#160;active&#160;sessions</text><text class="orch-r3" x="1024.8" y="93.2" textLength="12.2" clip-path="url(#orch-line-3)">
+</text><text class="orch-r4" x="48.8" y="117.6" textLength="378.2" clip-path="url(#orch-line-4)">Model&#160;routing&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r7" x="427" y="117.6" textLength="439.2" clip-path="url(#orch-line-4)">&#160;Available&#160;models&#160;and&#160;effort&#160;by&#160;task</text><text class="orch-r3" x="1024.8" y="117.6" textLength="12.2" clip-path="url(#orch-line-4)">
+</text><text class="orch-r4" x="48.8" y="142" textLength="378.2" clip-path="url(#orch-line-5)">PR&#160;reviews&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r7" x="427" y="142" textLength="488" clip-path="url(#orch-line-5)">&#160;Triggers,&#160;verdict&#160;delivery&#160;and&#160;activity</text><text class="orch-r3" x="1024.8" y="142" textLength="12.2" clip-path="url(#orch-line-5)">
+</text><text class="orch-r4" x="48.8" y="166.4" textLength="378.2" clip-path="url(#orch-line-6)">Set&#160;up&#160;or&#160;update&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r7" x="427" y="166.4" textLength="378.2" clip-path="url(#orch-line-6)">&#160;Preview&#160;a&#160;local&#160;project&#160;policy</text><text class="orch-r3" x="1024.8" y="166.4" textLength="12.2" clip-path="url(#orch-line-6)">
+</text><text class="orch-r4" x="48.8" y="190.8" textLength="378.2" clip-path="url(#orch-line-7)">Restore&#160;a&#160;backup&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r7" x="427" y="190.8" textLength="488" clip-path="url(#orch-line-7)">&#160;Compare&#160;saved&#160;settings&#160;before&#160;restoring</text><text class="orch-r3" x="1024.8" y="190.8" textLength="12.2" clip-path="url(#orch-line-7)">
+</text><text class="orch-r4" x="48.8" y="215.2" textLength="378.2" clip-path="url(#orch-line-8)">Help&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r7" x="427" y="215.2" textLength="390.4" clip-path="url(#orch-line-8)">&#160;Commands&#160;and&#160;keyboard&#160;shortcuts</text><text class="orch-r3" x="1024.8" y="215.2" textLength="12.2" clip-path="url(#orch-line-8)">
+</text><text class="orch-r4" x="48.8" y="239.6" textLength="378.2" clip-path="url(#orch-line-9)">Quit&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r7" x="427" y="239.6" textLength="244" clip-path="url(#orch-line-9)">&#160;Return&#160;to&#160;the&#160;shell</text><text class="orch-r3" x="1024.8" y="239.6" textLength="12.2" clip-path="url(#orch-line-9)">
+</text><text class="orch-r3" x="1024.8" y="264" textLength="12.2" clip-path="url(#orch-line-10)">
+</text><text class="orch-r3" x="1024.8" y="288.4" textLength="12.2" clip-path="url(#orch-line-11)">
+</text><text class="orch-r3" x="1024.8" y="312.8" textLength="12.2" clip-path="url(#orch-line-12)">
+</text><text class="orch-r2" x="0" y="337.2" textLength="1012.6" clip-path="url(#orch-line-13)">&#160;&#160;↑↓&#160;Move&#160;&#160;&#160;Enter&#160;Open&#160;&#160;&#160;Esc&#160;Back&#160;&#160;&#160;q&#160;Quit&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;</text><text class="orch-r3" x="1024.8" y="337.2" textLength="12.2" clip-path="url(#orch-line-13)">
+</text>
+    </g>
+    </g>
+</svg>

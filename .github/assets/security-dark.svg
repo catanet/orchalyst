@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 240" width="1280" height="240" role="img" aria-labelledby="security-title security-desc">
+  <title id="security-title">orchalyst: Security policy</title>
+  <desc id="security-desc">orchalyst security policy: the local host can read and write, while WSL and SSH hosts are read only.</desc>
+  <defs>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#C1121F" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#C1121F" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="scan" x1="0" x2="0" y1="0" y2="1">
+      <stop offset="0" stop-color="#C1121F" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#C1121F" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#C1121F" stop-opacity="0"/>
+    </linearGradient>
+    <style>
+      .sans { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+      .kicker { font-size: 13px; font-weight: 700; letter-spacing: 4px; fill: #E5484D; }
+      .title { font-size: 44px; font-weight: 800; letter-spacing: -1px; fill: #F5F5F5; }
+      .tag { font-size: 17px; font-weight: 500; fill: #A3A3A3; }
+      .mark { fill: none; stroke: #F5F5F5; stroke-width: 15; stroke-linecap: round; stroke-linejoin: round; }
+      .code { fill: #FFFFFF; fill-opacity: 0.13; }
+      .label { font-size: 13px; font-weight: 600; fill: #F5F5F5; }
+      .term { font-size: 14px; fill: #F5F5F5; }
+      .hint { fill: #FFFFFF; fill-opacity: 0.5; }
+      .travel { animation: travel 3s ease-in-out infinite; }
+      @keyframes travel { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(64px); } }
+      .pulse { animation: pulse 2.4s ease-in-out infinite; }
+      @keyframes pulse { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { .travel, .pulse { animation: none; } }
+    </style>
+  </defs>
+
+  <circle cx="122" cy="120" r="118" fill="url(#glow)"/>
+  <g aria-label="An open diamond around a red center">
+    <path class="mark" d="M 162.2 93.2 L 122 53 L 55 120 L 122 187 L 162.2 146.8"/>
+    <path d="M 122 109 L 133 120 L 122 131 L 111 120 Z" fill="#C1121F"/>
+  </g>
+
+  <text x="244" y="86" class="mono kicker">ORCHALYST · SECURITY</text>
+  <text x="241" y="138" class="sans title">Security policy</text>
+  <text x="244" y="174" class="sans tag">Report privately. What it reads, writes and cannot stop.</text>
+
+  <rect x="900" y="44" width="320" height="152" rx="14" fill="#FFFFFF" fill-opacity="0.04"/>
+  <rect x="900" y="44" width="320" height="152" rx="14" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+  <circle cx="930" cy="82" r="6" fill="#C1121F" class="pulse"/>
+  <text x="946" y="87" class="mono label">local</text>
+  <line x1="1000" y1="82" x2="1064" y2="82" stroke="#C1121F" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="1000" cy="82" r="4" fill="#C1121F" class="travel"/>
+  <text x="1078" y="87" class="mono label">read, <tspan fill="#C1121F" font-weight="700">write</tspan></text>
+  <circle cx="930" cy="120" r="6" class="hint"/>
+  <text x="946" y="125" class="mono label">wsl</text>
+  <line x1="1000" y1="120" x2="1064" y2="120" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="3 5"/>
+  <text x="1078" y="125" class="mono label">read only</text>
+  <circle cx="930" cy="158" r="6" class="hint"/>
+  <text x="946" y="163" class="mono label">ssh</text>
+  <line x1="1000" y1="158" x2="1064" y2="158" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="3 5"/>
+  <text x="1078" y="163" class="mono label">read only</text>
+</svg>

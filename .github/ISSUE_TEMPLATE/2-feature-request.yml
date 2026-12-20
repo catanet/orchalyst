@@ -1,0 +1,28 @@
+name: Feature request
+description: Describe a capability you need.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic data. Omit credentials, backups, private instructions, real hostnames and session data.
+  - type: textarea
+    id: field_1
+    attributes:
+      label: Problem
+      description: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: field_2
+    attributes:
+      label: Proposed behavior
+      description: Include whether the change reads settings or writes them.
+    validations:
+      required: true
+  - type: textarea
+    id: field_3
+    attributes:
+      label: Alternatives
+      description: Describe any current workaround.
+    validations:
+      required: false

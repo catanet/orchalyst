@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://docs.coderabbit.ai/schema/schema.v3.json
+version: 3
+language: en-US
+reviews:
+  behavior:
+    path_filters:
+      - '!orchalyst/vendor/**'
+    status:
+      fail_on_error: true
+    code_guidelines:
+      enabled: true
+      filePatterns:
+        - files: CODING_GUIDELINES.md
+          applyTo: "orchalyst/**,scripts/**,tests/**"
+        - files: SECURITY.md
+          applyTo: "orchalyst/**,install.sh,scripts/**"
+        - files: ARCHITECTURE.md
+          applyTo: "orchalyst/**,scripts/**"
+    merge_risk_instructions: >-
+      Inspect changes to role defaults, command execution, user approval,
+      private review delivery, backup restoration and installer upgrades carefully.
+  output:
+    review_details: true
+    summary:
+      placement: walkthrough
+    chat:
+      allow_non_org_members: false
+fun:
+  tone_instructions: >-
+    Use concise technical US English. Focus on observed behavior and recovery.
+  in_progress_fortune: false
+  art: false

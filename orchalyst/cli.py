@@ -1,0 +1,142 @@
+"""Check Orchestrator policy. Run without arguments for the interactive menu.
+Setup and restore preview changes unless you specify --apply."""
+
+import argparse
+import os
+import sys
+from typing import NoReturn
+
+from . import __version__
+from .core import FAMILIES, Issue, check, emit, inventory, setup, valid_project
+from .text import clean, print_line
+
+
+class UsageError(Exception):
+    """Keep the command parser so text errors include the right synopsis."""
+
+
+class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+    def error(self, message) -> NoReturn:
+        raise UsageError(self, clean(message))
+
+
+def main():
+    args = sys.argv[1:]
+    try:
+        if sys.version_info < (3, 10):
+            raise Issue("orchalyst requires Python 3.10 or later.")
+        if not args:
+            if (
+                sys.stdin.isatty()
+                and sys.stdout.isatty()
+                and os.environ.get("TERM") != "dumb"
+                and "CI" not in os.environ
+            ):
+                from .app.launcher import launch
+
+                return launch()
+            args = ["--help"]
+        return run(args)
+    except KeyboardInterrupt:
+        return 130
+    except UsageError as exc:
+        parser, message = exc.args
+        if "--json" in args:
+            emit({"error": "usage_error", "message": message})
+        else:
+            parser.print_usage(sys.stderr)
+            print_line(f"{parser.prog}: error:", message, file=sys.stderr)
+        return 2
+    except (Issue, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        message = str(exc) if isinstance(exc, Issue) else "Operation not verified."
+        if "--json" in args:
+            emit({"error": "runtime_error", "message": message})
+        else:
+            print_line("orchalyst:", message, file=sys.stderr)
+        return 3
+
+
+def run(args_in):
+    parser = Parser(
+        prog="orchalyst",
+        description=__doc__,
+        epilog="Exit codes: 0 OK, 1 flags or incomplete coverage, 2 usage error, 3 runtime failure.",
+    )
+    parser.add_argument("--version", action="version", version=__version__, help="Show the version.")
+    sub = parser.add_subparsers(dest="action", required=True)
+    ck = sub.add_parser("check", help="Check the current or named project without changing it.")
+    ck.add_argument(
+        "project", nargs="?", default=os.getenv("AO_PROJECT_ID"),
+        help="Project ID. Defaults to AO_PROJECT_ID in a project session.",
+    )
+    ck.add_argument("--worker", help="Worker session ID to check against --tier.")
+    ck.add_argument(
+        "--tier", choices=[*FAMILIES, "specialist", "default"],
+        help="Declared task tier for the selected worker.",
+    )
+    ck.add_argument("--requested-model", help="Exact model ID required for a specialist worker.")
+    inv = sub.add_parser(
+        "inventory",
+        help="Read local and running WSL projects. SSH requires explicit host selection.",
+    )
+    inv.add_argument("--local", action="store_true", help="Read only the current host.")
+    inv.add_argument(
+        "--ssh",
+        action="append",
+        metavar="LABEL=ALIAS",
+        help="Open a read-only SSH connection to a configured alias. Repeat for more hosts.",
+    )
+    for command in (ck, inv):
+        command.add_argument("--json", action="store_true", help="Print results or errors as JSON.")
+        command.add_argument(
+            "--reviews",
+            action="store_true",
+            help="Include latest native review metadata for PRs of non-terminated workers.",
+        )
+    for name, verb in (("setup", "Set up"), ("restore", "Restore")):
+        s = sub.add_parser(name, help=verb + " one local project. Dry run by default.")
+        s.add_argument("project", help="Project ID on this host.")
+        if name == "restore":
+            s.add_argument("backup", help="Path to a local backup file for this project.")
+        s.add_argument(
+            "--align-idle",
+            action="store_true",
+            help="Also align the current idle Chat coordinator. Never force.",
+        )
+        s.add_argument(
+            "--apply", action="store_true", help="Save the previewed changes and verify."
+        )
+    clear = sub.add_parser(
+        "clear-pending",
+        help="Archive a stale switch record for the current chat. Dry run by default.",
+        description="Only after confirming no switch is pending, archive the local record. "
+        "This leaves the chat and project settings unchanged.",
+    )
+    clear.add_argument("project", help="Project ID on this host.")
+    clear.add_argument("--apply", action="store_true", help="Move the record to a dated archive.")
+    args, extra = parser.parse_known_args(args_in)
+    command = sub.choices[args.action]
+    if extra:
+        command.error("unrecognized arguments: " + " ".join(extra))
+    if args.action == "inventory":
+        if args.local and args.ssh:
+            inv.error("--local and --ssh are mutually exclusive")
+        for entry in args.ssh or []:
+            label, sep, alias = entry.partition("=")
+            if not label.strip() or (sep and not alias.strip()):
+                inv.error("--ssh requires a nonempty label and alias")
+        return inventory(args)
+    if not args.project or not valid_project(args.project):
+        command.error("Provide a valid project ID.")
+    if args.action == "check":
+        if bool(args.worker) != bool(args.tier) or bool(args.requested_model) != (
+            args.tier == "specialist"
+        ):
+            ck.error(
+                "Supply both --worker and --tier. Only specialist requires --requested-model."
+            )
+        return check(args)
+    return setup(args)
