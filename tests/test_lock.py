@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from tests import allow_program
 from orchalyst import cli, core
-from tests.helpers import temp_env, written
+from tests.helpers import child_env, temp_env, written
 from tests.test_policy import Fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,10 +73,12 @@ except core.Issue:
     pass
 """
 SINCE = "2026-01-02T03:04:05Z"
+POSIX = unittest.skipUnless(os.name == "posix", "POSIX modes, umask and symlinks")
 
 
-@unittest.skipUnless(os.name == "posix", "POSIX signals, modes and symlinks")
 class LockTests(unittest.TestCase):
+    """Windows runs these too, against the msvcrt byte-range lock."""
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -90,18 +92,18 @@ class LockTests(unittest.TestCase):
                 [sys.executable, "-I", "-S", "-B", "-c", code, str(ROOT), str(core.ROOT), *args],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                env={"HOME": str(self.home), "PATH": os.defpath},
+                env=child_env(self.home),
             )
         self.addCleanup(self.stop, proc)
         assert proc.stdout is not None
         for line in proc.stdout:
-            if line == ready:
+            if line.rstrip(b"\r\n") == ready:  # Windows text output ends lines with CRLF.
                 return proc
         self.fail(f"The child process ended before printing {ready!r}")
 
     def hold(self, project="p", note="note"):
         """Hold the apply lock in a separate process until it is released or killed."""
-        return self.spawn(HOLDER, project, note, ready=b"locked\n")
+        return self.spawn(HOLDER, project, note, ready=b"locked")
 
     def stop(self, proc):
         if proc.poll() is None:
@@ -147,7 +149,7 @@ class LockTests(unittest.TestCase):
         stages = (("setup", "read"), ("setup", "write"), ("restore", "read"), ("clear-pending", "read"))
         for action, stage in stages:
             with self.subTest(action=action, stage=stage):
-                child = self.spawn(PAUSED, action, stage, ready=b"paused\n")
+                child = self.spawn(PAUSED, action, stage, ready=b"paused")
                 self.host.reset_mock()
                 self.contended()
                 self.host.assert_not_called()
@@ -214,8 +216,8 @@ class LockTests(unittest.TestCase):
 
     def test_a_crashed_holder_leaves_no_lock(self):
         holder = self.hold()
-        holder.kill()  # SIGKILL: no cleanup code runs in the holder.
-        self.assertLess(holder.wait(5), 0)
+        holder.kill()  # SIGKILL or TerminateProcess: no cleanup code runs in the holder.
+        self.assertNotEqual(holder.wait(5), 0)
         self.assertTrue(core.lock_path("p").exists())
         self.assertEqual(self.apply(), 0)
 
@@ -229,6 +231,7 @@ class LockTests(unittest.TestCase):
                 self.apply()
         self.hold()
 
+    @POSIX
     def test_lock_file_is_private_under_any_umask_and_reusable(self):
         lock = core.lock_path("p")
         for mask in (0o077, 0o277, 0o022):
@@ -246,6 +249,7 @@ class LockTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
                 self.assertEqual(stat.S_IMODE(core.ROOT.stat().st_mode), 0o700)
 
+    @POSIX
     def test_existing_lock_files_are_tightened_or_repaired_in_place(self):
         core.ROOT.mkdir(mode=0o700)
         lock = core.lock_path("p")
@@ -258,6 +262,7 @@ class LockTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
                 self.assertEqual(lock.stat().st_ino, inode)
 
+    @POSIX
     def test_an_unopenable_lock_shared_with_others_is_refused_unchanged(self):
         core.ROOT.mkdir(mode=0o700)
         lock = core.lock_path("p")
@@ -270,6 +275,7 @@ class LockTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(lock.stat().st_mode), mode)
                 self.host.assert_not_called()
 
+    @POSIX
     def test_a_new_state_folder_is_private_under_any_umask(self):
         for mask in (0o077, 0o277, 0o022):
             with self.subTest(umask=oct(mask)):
@@ -286,12 +292,14 @@ class LockTests(unittest.TestCase):
                 # A retry under the usual umask still takes the lock and completes.
                 self.assertEqual(self.apply(), 0)
 
+    @POSIX
     def test_an_existing_state_folder_keeps_its_mode(self):
         core.ROOT.mkdir()
         core.ROOT.chmod(0o750)
         self.assertEqual(self.apply(), 0)
         self.assertEqual(stat.S_IMODE(core.ROOT.stat().st_mode), 0o750)
 
+    @POSIX
     def test_symlinks_in_the_lock_path_are_refused(self):
         target = self.home / "target"
         target.write_text("keep")

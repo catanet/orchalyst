@@ -5,7 +5,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.helpers import temp_env
+from tests.helpers import ssh_host, temp_env
 from orchalyst import core as op
 
 
@@ -208,7 +208,7 @@ class Tests(unittest.TestCase):
         )
 
     def test_external(self):
-        h = op.Host("remote", ssh="alias")
+        h = ssh_host("remote", ssh="alias")
         with self.assertRaises(op.Issue):
             h.call("project.configure", id="p", config={})
         with self.assertRaises(op.Issue):
@@ -291,7 +291,7 @@ class ExtendedTests(unittest.TestCase):
                 return dict(agentId=agent, models=rows)
 
             call.side_effect = data
-            h = op.Host("dry", ssh="dry")
+            h = ssh_host("dry", ssh="dry")
             models, _ = h.catalog()
             goal = op.baseline(models)["orchestrator"]
             self.assertEqual(op.match_alias(models, goal, ("claude-code", "opus"))[1], "opus")
@@ -307,15 +307,15 @@ class ExtendedTests(unittest.TestCase):
             patch.object(op.Host, "call", return_value={"stale": True}),
             patch.object(op.time, "sleep"),
         ):
-            self.assertFalse(op.Host("dry", ssh="dry").catalog()[0])
+            self.assertFalse(ssh_host("dry", ssh="dry").catalog()[0])
 
     def test_readonly(self):
         with patch.object(op.Host, "cli", return_value="{}") as cli:
-            op.Host("dry", ssh="dry").call("session.reviews", sessionId="p-1")
+            ssh_host("dry", ssh="dry").call("session.reviews", sessionId="p-1")
             self.assertEqual(cli.call_args.args[1], "session.reviews")
 
     def test_native_review(self):
-        h = op.Host("dry", ssh="dry")
+        h = ssh_host("dry", ssh="dry")
         s = [dict(id="p-2", projectId="p", role="worker", prs=[dict(state="open")])]
         report = dict(project="p", notes=[], issues=[])
         runs = {

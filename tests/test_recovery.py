@@ -10,7 +10,7 @@ import unittest
 from contextlib import ExitStack, redirect_stdout
 from unittest.mock import patch
 
-from tests.helpers import temp_env, written
+from tests.helpers import SYMLINKS, temp_env, written
 from orchalyst import core
 from tests.test_policy import Fixture, catalog
 
@@ -315,6 +315,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(self.restore(), 0)
         self.assert_original()
 
+    @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
     def test_backup_modes_and_symlink_refusal(self):
         core.snapshot(self.original, self.desired, None, None)
         source = self.backup()

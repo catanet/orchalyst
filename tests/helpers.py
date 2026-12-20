@@ -25,6 +25,33 @@ def python_bin(home):
     return str(directory)
 
 
+def child_env(home, **extra):
+    """A minimal child environment. Windows reads the home folder from USERPROFILE."""
+    env = {"HOME": str(home), "PATH": os.defpath, **extra}
+    if os.name == "nt":
+        env.update(USERPROFILE=str(home), SYSTEMROOT=os.environ.get("SYSTEMROOT", r"C:\Windows"))
+    return env
+
+
+def ssh_host(*args, **kwargs):
+    """Build an SSH host with the POSIX client name. On Windows, Host resolves an absolute ssh.exe."""
+    with patch.object(core, "WIN", False):
+        return core.Host(*args, **kwargs)
+
+
+def can_symlink():
+    """Windows creates symbolic links only in Developer Mode or from an elevated process."""
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            os.symlink(folder, os.path.join(folder, "link"), target_is_directory=True)
+        except OSError:
+            return False
+    return True
+
+
+SYMLINKS = can_symlink()
+
+
 @contextmanager
 def temp_env():
     with tempfile.TemporaryDirectory() as folder:
@@ -39,6 +66,9 @@ def temp_env():
             USERPROFILE=str(home),
             PYTHONDONTWRITEBYTECODE="1",
         )
+        if os.name == "nt":
+            # Without it, the ao lookup falls back to the real Program Files installation.
+            env["ProgramFiles"] = str(home / "Program Files")
         with (
             patch.dict(os.environ, env, clear=True),
             patch.object(core, "ROOT", home / ".orchalyst"),

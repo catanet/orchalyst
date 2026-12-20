@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -9,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests import allow_program
+from tests.helpers import child_env
 from scripts import vendor
 
 
@@ -148,7 +148,7 @@ class VendoredDependenciesTests(unittest.TestCase):
                     *(entry["module"] for entry in self.manifest),
                 ],
                 cwd=home,
-                env={"HOME": home, "PATH": os.defpath, "LANG": "C.UTF-8"},
+                env=child_env(home, LANG="C.UTF-8"),
                 capture_output=True,
                 check=True,
                 timeout=10,
