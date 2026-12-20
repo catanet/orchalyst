@@ -1,9 +1,43 @@
 #!/usr/bin/env python3
 """Read only synthetic state provided by the test and persist its simulated writes."""
 
+import hashlib
 import json
 import sys
 from pathlib import Path
+
+
+def normalize(config):
+    """Store a config the way the daemon does: replaced, with these defaults filled in."""
+    config = dict(config)
+    for role in ("worker", "orchestrator"):
+        config[role] = {"agentConfig": {}, **(config.get(role) or {})}
+    config.setdefault("agentConfig", {})
+    config.setdefault("trackerIntake", {})
+    if "reviewers" in config:
+        config["reviewers"] = [{"agentConfig": {}, **r} for r in config["reviewers"]]
+    # Both are omitempty booleans, so the daemon drops a false value.
+    for key in ("autoReview", "workersRequestReview"):
+        if config.get(key) is False:
+            del config[key]
+    return config
+
+
+def revise(project):
+    """The revision is derived from the stored content, so an identical config gets it back."""
+    if "configRevision" in project:
+        content = json.dumps(project["config"], sort_keys=True)
+        project["configRevision"] = hashlib.sha256(content.encode()).hexdigest()[:16]
+
+
+def drift(project):
+    """Another client changes a setting orchalyst does not manage."""
+    project["config"]["autoInjectCI"] = not project["config"].get("autoInjectCI")
+    revise(project)
+
+
+def save():
+    path.write_text(json.dumps(state), encoding="utf-8")
 
 home = Path.home()
 path = home / "fake-ao.json"
@@ -30,6 +64,15 @@ elif args[:2] == ["session", "switch"]:
     session = next(s for s in sessions if s["id"] == args[2])
     if "--model" in args:
         session["model"] = args[args.index("--model") + 1]
+        project = projects.get(session.get("projectId"))
+        if project and session.get("kind") == "orchestrator":
+            # A Chat model switch is copied to the saved agent and model, never the effort.
+            role = project["config"].setdefault("orchestrator", {})
+            synced = {**role, "agent": session["harness"]}
+            synced["agentConfig"] = {**role.get("agentConfig", {}), "model": session["model"]}
+            if synced != role:
+                project["config"]["orchestrator"] = synced
+                revise(project)
     session["effort"] = args[args.index("--effort") + 1]
     result = {}
 elif args[0] == "call" and args[2:] == ["--input", "-"]:
@@ -48,14 +91,27 @@ elif args[0] == "call" and args[2:] == ["--input", "-"]:
         result = {"reviews": state.get("reviews", [])}
     elif action == "project.configure":
         project = projects[data["id"]]
-        assert data.get("baseRevision") == project.get("configRevision")
-        project["config"] = data["config"]
-        result = {}
+        if state.pop("raceConfigure", False):
+            # Another client saves between orchalyst's last read and this one.
+            drift(project)
+            save()
+        if data.get("baseRevision") != project.get("configRevision"):
+            print("The config changed since it was read; read it again and retry "
+                  "(PROJECT_CONFIG_CHANGED)", file=sys.stderr)
+            sys.exit(1)
+        project["config"] = normalize(data["config"])
+        revise(project)
+        # Like the daemon, echo what was stored.
+        result = {"project": json.loads(json.dumps(project))}
+        if state.pop("driftAfterConfigure", False):
+            # Another client saves after this echo and before orchalyst reads the project again.
+            state["echo"] = result["project"]
+            drift(project)
     else:
         sys.exit("Unexpected action")
 else:
     sys.exit("Unexpected invocation")
 
 if args[:2] in (["call", "project.configure"], ["session", "switch"]):
-    path.write_text(json.dumps(state), encoding="utf-8")
+    save()
 print(json.dumps(result))

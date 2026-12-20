@@ -80,6 +80,7 @@ def run(args, data=None, timeout=18, what="command"):
                     "GRANT_REFUSED",
                     "CONFIG_CONFLICT",
                     "INVALID_PROJECT_CONFIG",
+                    "PROJECT_CONFIG_CHANGED",
                     "not signed in",
                     "Permission denied",
                     "unsupported",
@@ -1310,8 +1311,9 @@ def reconcile_pending(record, live):
 
 def pending_message(pid):
     return (
-        "Chat switch pending until the chat's next turn. "
-        f"Recheck with orchalyst check {pid} and rerun the command. "
+        "Chat switch pending or unconfirmed. "
+        f"Inspect the chat's live selection with orchalyst check {pid} --json, then preview "
+        "the same command again, with the original backup for a restore. "
         "If the selection stays unchanged and you confirm no switch is pending, "
         f"run orchalyst clear-pending {pid} --apply."
     )
@@ -1569,7 +1571,7 @@ def run_setup(args):
     if h.project(pid)["config"] != new:
         raise Issue("Final settings check failed.")
     if waiting:
-        print_line("  Project settings saved and checked. Recheck after the chat's next turn.")
+        print_line("  Project settings saved and checked. The pending switch record is unresolved.")
         return 1
     if marker and pending:
         remove_pending(marker, pending)

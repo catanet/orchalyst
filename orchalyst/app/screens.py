@@ -400,7 +400,7 @@ def apply(args, *, on_start=None):
             page.lines.append(shown)
             deferred = deferred or line.startswith("deferred ")
     if result != 0 and deferred:
-        page.line("Recheck the chat after its next turn, or switch it yourself.", "muted")
+        page.line("Apply again once the chat is idle on the target agent, or switch it yourself.", "muted")
     if not withheld:
         page.line("Existing conversations may need an idle refresh for new rules.", "muted")
     page.item("Return home", "Check projects to verify", "home")
