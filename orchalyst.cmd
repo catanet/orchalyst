@@ -17,16 +17,18 @@ set "Q=""
 setlocal EnableDelayedExpansion
 rem Read PATH only through delayed expansion, which never expands its text again,
 rem and mark each boundary between entries with a vertical bar, which no folder
-rem name can contain.
-set "DIRS=!PATH:;=|!"
-set "BARE=!PATH:"=!"
-if not "!BARE!"=="!PATH!" (
+rem name can contain. A bar already in PATH becomes a less-than sign, which no
+rem folder name can contain either, so it never splits an entry.
+set "P=!PATH:|=<!"
+set "DIRS=!P:;=|!"
+set "BARE=!P:"=!"
+if not "!BARE!"=="!P!" (
   rem A quoted entry may contain semicolons, so only those outside quotes are
   rem boundaries, and the quotes themselves are dropped.
   set "DIRS="
   set "INQ="
   for /l %%I in (0,1,32767) do (
-    set "C=!PATH:~%%I,1!"
+    set "C=!P:~%%I,1!"
     if defined C (
       if "!C!"=="!Q!" (
         if defined INQ (set "INQ=") else set "INQ=1"
@@ -35,6 +37,9 @@ if not "!BARE!"=="!PATH!" (
       ) else set "DIRS=!DIRS!!C!"
     )
   )
+  rem With a quote left open, every semicolon separates entries again, so an
+  rem unmatched quote never hides the entries after it.
+  if defined INQ set "DIRS=!BARE:;=|!"
 )
 rem Visit PATH in order and, in each folder, py -3 and then the python names
 rem below, using the first that runs Python 3.10 or later. This skips Microsoft
@@ -45,14 +50,15 @@ for %%D in ("!DIRS:|=" "!") do if not defined PY (
   rem exclamation mark before any entry is used.
   if "!!"=="" endlocal
   rem A relative entry would resolve against the current folder, so probe only
-  rem drive paths, with either slash, and UNC paths.
+  rem drive paths, with a slash of either kind after the drive, and UNC paths.
+  rem FOR /F skips a line that starts with its eol character, so eol is a bar,
+  rem which no entry contains, and the x and y around the rest keep it nonempty.
   set "ABS="
-  for /f "tokens=1* delims=:" %%A in ("%%~D") do if not "%%~B"=="" (
-    set "ABS=1"
-    for /f "delims=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" %%X in ("%%~A") do set "ABS="
-    for /f "tokens=* delims=\/" %%C in ("%%~B") do if "%%~B"=="%%~C" set "ABS="
+  for /f "eol=| tokens=1* delims=:" %%A in ("%%~D") do (
+    for /f "eol=| tokens=1 delims=\/" %%C in ("x%%~By") do if "%%~C"=="x" set "ABS=1"
+    for /f "eol=| delims=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" %%X in ("%%~A") do set "ABS="
   )
-  for /f "tokens=* delims=\/" %%C in ("%%~D") do (
+  for /f "eol=| tokens=* delims=\/" %%C in ("%%~D") do (
     if "%%~D"=="\\%%~C" set "ABS=1"
     if "%%~D"=="//%%~C" set "ABS=1"
   )

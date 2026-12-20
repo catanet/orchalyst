@@ -395,6 +395,34 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(re.findall(r"%(\w+)(?::[^%]*)?%", text), ["APP", "USERPROFILE", "APP", "CHECK", "CHECK", "PY", "PY_ARGS", "APP", "errorlevel"])
         self.assertNotIn("%PATH", text.upper())
 
+    def test_launcher_path_parsing_rules(self):
+        lines = {line.strip() for line in (ROOT / "orchalyst.cmd").read_text(encoding="ascii").splitlines()}
+        rules = {
+            "a bar in PATH never splits an entry": 'set "P=!PATH:|=<!"',
+            "quotes are tracked": 'if "!C!"=="!Q!" (',
+            "a quote toggles quoting": 'if defined INQ (set "INQ=") else set "INQ=1"',
+            "a quoted semicolon stays in its entry": 'if defined INQ (set "DIRS=!DIRS!;") else set "DIRS=!DIRS!|"',
+            "an unmatched quote hides no entry": 'if defined INQ set "DIRS=!BARE:;=|!"',
+            "a drive needs a slash after it": (
+                'for /f "eol=| tokens=1 delims=\\/" %%C in ("x%%~By") do if "%%~C"=="x" set "ABS=1"'
+            ),
+            "backslash UNC paths": 'if "%%~D"=="\\\\%%~C" set "ABS=1"',
+            "slash UNC paths": 'if "%%~D"=="//%%~C" set "ABS=1"',
+        }
+        for rule, line in rules.items():
+            with self.subTest(rule=rule):
+                self.assertIn(line, lines)
+        # FOR /F skips a line starting with its eol character, ; by default, as in "C:;tools".
+        checks = [
+            line for line in lines
+            if line.startswith("for /f") and any(part in line for part in ("%%~A", "%%~B", "%%~D"))
+        ]
+        self.assertEqual(len(checks), 4)
+        for line in checks:
+            with self.subTest(line=line):
+                self.assertIn('"eol=| ', line)
+
+
 class VersionDocsTests(unittest.TestCase):
     def test_changelog_has_a_section_for_the_version(self):
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")

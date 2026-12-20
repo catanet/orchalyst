@@ -202,6 +202,31 @@ class WindowsLauncherTests(unittest.TestCase):
         plain = self.fake("quoted plain", "python.exe", "3.12")
         self.ran(plain, self.launch('"' + str(plain.parent) + '"'))
 
+    def test_a_quoted_drive_relative_entry_is_never_probed(self):
+        # "C:;tools" means the folder ;tools under the current folder of drive C:.
+        relative = self.fake(";tools", "python.exe", "3.12")
+        later = self.fake("later", "python.exe", "3.12")
+        drive = self.tmp.drive
+        self.ran(later, self.launch('"' + drive + ';tools"', later.parent, cwd=self.tmp))
+        self.assertEqual(self.calls(relative), [])
+        self.ran(relative, self.launch('"' + str(relative.parent) + '"', later.parent))
+
+    def test_unc_entries_and_carets(self):
+        result = self.chosen(self.launch("\\\\?\\" + str(self.real)))
+        self.assertTrue(os.path.samefile(result["exe"], sys.executable))
+        caret = self.fake("caret^x", "python.exe", "3.12")
+        self.ran(caret, self.launch(caret.parent))
+
+    def test_a_malformed_path_hides_no_entry(self):
+        fake = self.fake("after", "python.exe", "3.12")
+        # An unmatched quote does not swallow the entries after it.
+        self.ran(fake, self.launch('"' + str(self.tmp / "none"), fake.parent))
+        # A bar is not a separator, so x|<folder> never names that folder.
+        decoy = self.fake("decoy", "python.exe", "3.12")
+        result = self.chosen(self.launch("x|" + str(decoy.parent), self.real))
+        self.assertTrue(os.path.samefile(result["exe"], sys.executable))
+        self.assertEqual(self.calls(decoy), [])
+
     def test_percent_signs_in_path_stay_literal(self):
         # cmd expands %NAME% again in anything passed through CALL.
         literal = self.fake("py%PICK%", "python.exe", "3.10")
