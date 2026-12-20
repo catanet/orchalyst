@@ -58,6 +58,6 @@ Open it against `main` and fill in the [template](.github/pull_request_template.
 
 Contributions are licensed under the project's MIT terms, and opening a pull request confirms you have the right to contribute it.
 
-Be direct, specific and kind; critique code, not people. Harassment, personal attacks and publishing private information are removed and their authors blocked. Report conduct problems privately, through GitHub's reporting tools or a private report under the repository's **Security** tab.
+Be direct, specific and kind; critique code, not people. Harassment, personal attacks and publishing private information are removed and their authors blocked. Report conduct problems privately through GitHub, with its reporting tools or a private report from the repository's **Security** tab.
 
 <p><sub><a href="#top">Back to top</a></sub></p>

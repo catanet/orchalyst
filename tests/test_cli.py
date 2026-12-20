@@ -278,7 +278,12 @@ class CliTests(unittest.TestCase):
     def test_command_help(self):
         overview, _ = self.invoke(0, "--help")
         self.assertIn("Set up one local project", overview)
-        self.assertIn("3 runtime", overview)
+        # Keep in step with the README's exit code table.
+        self.assertIn(
+            "Exit codes: 0 OK; 1 flags, incomplete coverage, a pending chat switch or a "
+            "deferred chat; 2 usage error; 3 runtime failure; 130 interrupted.",
+            " ".join(overview.split()),
+        )
         for action, terms in (
             ("check", ("AO_PROJECT_ID", "Worker session", "tier", "specialist", "JSON")),
             ("inventory", ("current host", "SSH", "JSON", "review")),

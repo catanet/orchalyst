@@ -166,7 +166,7 @@ Outside a relay project, the coordinator instructions ask it to split substantia
 
 ## Private reviews
 
-Orchestrator's built-in reviewer can post on the PR. Setup turns off both native review triggers in the project settings (`autoReview` and `workersRequestReview`, which the app labels **Auto review PRs** and **Workers request a built-in review**). Outside a relay project, the managed instructions ask the coordinator to give a review to an independent worker for read-only inspection; a relay coordinator launches no review and passes private verdicts on through its parent. Every worker's instructions ask it to report the reviewed head, the verdict, the findings and the limits privately to its coordinator.
+Orchestrator's built-in reviewer can post on the PR. Setup turns off both native review triggers in the project settings (`autoReview` and `workersRequestReview`, which Orchestrator's project settings label **Auto review PRs** and **Workers request a built-in review**). Outside a relay project, the managed instructions ask the coordinator to give a review to an independent worker for read-only inspection; a relay coordinator launches no review and passes private verdicts on through its parent. Every worker's instructions ask it to report the reviewed head, the verdict, the findings and the limits privately to its coordinator.
 
 `check` reads native reviews only for running workers with a PR attached, and by default skips a worker whose PRs are all merged or closed. For each included worker and PR, orchalyst flags a queued, pending, launching, running or canceling status on either the review entry or its latest run. With `--reviews` it also shows nonpending latest runs, such as a completed or failed one; an earlier run behind a pending one is not shown, and the same PR can appear under more than one worker. `inventory` reads reviews only with `--reviews`, and a worker check (`--worker`) never does, so run `check PROJECT --reviews` on its own.
 
@@ -211,7 +211,7 @@ Normal command codes are `0`, `1`, `2` and `3`, and an interruption can return `
 | Exit code | Meaning |
 | --- | --- |
 | `0` | A clean check, a completed preview without deferral, or a completed operation, including a no-op. |
-| `1` | Flags or incomplete coverage, a deferred chat even during preview, or an incomplete apply. Alignment can be deferred for a busy or unavailable chat, a required agent change or an incomplete target. Check the output before retrying: settings may already be saved, withheld or unchanged. |
+| `1` | Flags or incomplete coverage, a deferred chat even during preview, or an incomplete apply, including one that waits on a pending chat switch. Alignment can be deferred for a busy or unavailable chat, a required agent change or an incomplete target. Check the output before retrying: settings may already be saved, withheld or unchanged. |
 | `2` | Invalid usage. |
 | `3` | A runtime failure, possibly after a backup, a switch or a submitted save. Also another apply for the same project in progress, refused before anything changes. |
 | `130` | Interruption. |
