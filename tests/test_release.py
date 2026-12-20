@@ -358,6 +358,13 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn(b"!", data)
         self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
 
+    def test_launcher_never_expands_path_text_twice(self):
+        # CALL expands %NAME% again, so a PATH folder named py%NAME% would select another folder.
+        text = (ROOT / "orchalyst.cmd").read_text(encoding="ascii")
+        self.assertIsNone(re.search(r"(?im)^\s*(?:.*[\s(&|])?call\b", text))
+        # PATH text reaches commands only through FOR variables, never through a variable.
+        self.assertEqual(re.findall(r"%(\w+)(?::[^%]*)?%", text), ["APP", "USERPROFILE", "APP", "PATH", "DIRS", "CHECK", "CHECK", "PY", "PY_ARGS", "APP", "errorlevel"])
+
 class VersionDocsTests(unittest.TestCase):
     def test_changelog_has_a_section_for_the_version(self):
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")

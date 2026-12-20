@@ -1,24 +1,60 @@
 """Run orchalyst.cmd under cmd.exe with controlled PATHs. Windows only."""
 
+import importlib.util
+import io
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 import zipapp
+import zipfile
 from pathlib import Path
 
 from tests import allow_program
 
 ROOT = Path(__file__).resolve().parents[1]
 # Report which interpreter the launcher chose, with which flags and arguments.
+# "exit N" makes the archive exit with N, so the launcher must pass it through.
 DIAGNOSTIC = """import json, sys
-print(json.dumps({"exe": sys.executable, "version": sys.version_info[:2], "argv": sys.argv[1:],
+args = sys.argv[1:]
+print(json.dumps({"exe": sys.executable, "version": sys.version_info[:2], "argv": args,
                   "flags": [sys.flags.isolated, sys.flags.no_site, sys.dont_write_bytecode]}))
+if args[:1] == ["exit"]:
+    sys.exit(int(args[1]))
+"""
+# A fake interpreter that answers the launcher's version probe as the version in its
+# sidecar file, records every call, and reports its arguments when asked to run.
+FAKE = """import json, sys
+from pathlib import Path
+me = Path(sys.argv[0])
+spec = json.loads(me.with_suffix(".json").read_text(encoding="utf-8"))
+args = sys.argv[1:]
+with open(me.with_name("calls.jsonl"), "a", encoding="utf-8") as log:
+    print(json.dumps({"exe": str(me), "args": args}), file=log)
+if spec["require"]:
+    if args[:1] != [spec["require"]]:
+        sys.exit(1)
+    args = args[1:]
+if "-c" in args:
+    sys.exit(tuple(spec["version"]) < (3, 10))
+print(json.dumps({"fake": str(me), "args": args}))
 """
 HINT = "orchalyst needs Python 3.10 or later, and none was found on PATH."
+PROBE = ["-I", "-S", "-c", "import sys; sys.exit(sys.version_info < (3, 10))"]
+
+
+def distlib_launcher():
+    """pip's copy of the launcher that console scripts use: it runs the zip appended to it."""
+    spec = importlib.util.find_spec("pip")
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    name = "t64-arm.exe" if platform.machine().upper() == "ARM64" else "t64.exe"
+    path = Path(next(iter(spec.submodule_search_locations))) / "_vendor/distlib" / name
+    return path if path.is_file() else None
 
 
 @unittest.skipUnless(os.name == "nt", "Windows launcher")
@@ -35,20 +71,43 @@ class WindowsLauncherTests(unittest.TestCase):
         source.mkdir()
         (source / "__main__.py").write_text(DIAGNOSTIC, encoding="utf-8")
         zipapp.create_archive(source, self.app / "orchalyst.pyz")
-        # An interpreter that fails the probe, as a Microsoft Store alias or Python 3.9 does.
-        self.broken = self.tmp / "broken"
-        self.broken.mkdir()
-        system = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
-        for name in ("python3.15.exe", "python.exe", "py.exe"):
-            shutil.copyfile(system / "System32/whoami.exe", self.broken / name)
         self.real = Path(sys.executable).parent
 
-    def launch(self, *path, args=(), cwd=None):
+    def fake(self, folder, name, version, require=""):
+        """Create a fake interpreter at folder/name that reports the given version."""
+        launcher = distlib_launcher()
+        if launcher is None:
+            self.skipTest("pip's distlib launcher is needed for fake interpreters")
+        body = io.BytesIO()
+        with zipfile.ZipFile(body, "w") as archive:
+            archive.writestr("__main__.py", FAKE)
+        shebang = b'#!"' + os.fsencode(sys.executable) + b'"\n'
+        path = self.tmp / folder / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(launcher.read_bytes() + shebang + body.getvalue())
+        spec = {"version": [int(part) for part in version.split(".")], "require": require}
+        path.with_suffix(".json").write_text(json.dumps(spec), encoding="utf-8")
+        return path
+
+    def broken(self):
+        """A folder whose candidates all fail the probe, as Microsoft Store aliases do."""
+        for name in ("py.exe", "python3.15.exe", "python.exe"):
+            fake = self.fake("broken", name, "3.9")
+        return fake.parent
+
+    def calls(self, fake):
+        log = fake.with_name("calls.jsonl")
+        if not log.exists():
+            return []
+        return [json.loads(line)["args"] for line in log.read_text(encoding="utf-8").splitlines()]
+
+    def launch(self, *path, args=(), cwd=None, **extra):
         env = {
             "PATH": os.pathsep.join(map(str, path)),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
             "COMSPEC": os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"),
             "USERPROFILE": str(self.tmp),
+            **extra,
         }
         launcher = self.app / "orchalyst.cmd"
         with allow_program(launcher):
@@ -59,30 +118,88 @@ class WindowsLauncherTests(unittest.TestCase):
 
     def chosen(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        return json.loads(result.stdout.splitlines()[0])
+
+    def ran(self, fake, result, *args):
+        """Assert that the launcher ran the archive through this fake, with these arguments."""
+        self.assertEqual(
+            self.chosen(result),
+            {"fake": str(fake), "args": ["-I", "-S", "-B", str(self.app / "orchalyst.pyz"), *args]},
+        )
+
+    def assert_hint(self, result):
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(HINT, result.stderr)
 
     def test_skips_failing_interpreters_and_passes_arguments_unchanged(self):
         result = self.chosen(
-            self.launch(self.broken, self.real, args=["two words", "bang!", "a!b!c"])
+            self.launch(self.broken(), self.real, args=["two words", "bang!", "a!b!c"])
         )
         self.assertTrue(os.path.samefile(result["exe"], sys.executable))
         self.assertEqual(result["argv"], ["two words", "bang!", "a!b!c"])
         self.assertEqual(result["flags"], [1, 1, True])
 
+    def test_the_archive_exit_code_passes_through(self):
+        for code in (0, 1, 2, 3, 130):
+            with self.subTest(code=code):
+                result = self.launch(self.real, args=["exit", str(code)])
+                self.assertEqual(result.returncode, code, result.stderr)
+
     def test_no_qualifying_python_prints_the_install_hint(self):
-        for path in ([self.broken], [], [""]):
+        for path in ([self.broken()], [], [""]):
             with self.subTest(path=path):
-                result = self.launch(*path, args=["--version"])
-                self.assertEqual(result.returncode, 2)
-                self.assertEqual(result.stdout, "")
-                self.assertIn(HINT, result.stderr)
+                self.assert_hint(self.launch(*path, args=["--version"]))
+
+    def test_versions_before_3_10_are_skipped(self):
+        old = self.fake("old", "python.exe", "3.9")
+        self.assert_hint(self.launch(old.parent))
+        self.assertEqual(self.calls(old), [PROBE])
+        new = self.fake("new", "python.exe", "3.10")
+        self.ran(new, self.launch(old.parent, new.parent, args=["a"]), "a")
+
+    def test_the_python_launcher_runs_with_minus_3(self):
+        # The fake refuses to start without -3, as only py -3 guarantees a Python 3.
+        py = self.fake("launcher", "py.exe", "3.12", require="-3")
+        self.ran(py, self.launch(py.parent, self.real, args=["a"]), "a")
+        self.assertEqual([call[0] for call in self.calls(py)], ["-3", "-3"])
+
+    def test_path_order_comes_first_then_names_within_a_folder(self):
+        first = self.fake("first", "python.exe", "3.12")
+        later = self.fake("later", "python3.15.exe", "3.15")
+        self.ran(first, self.launch(first.parent, later.parent))
+        versioned = self.fake("first", "python3.12.exe", "3.12")
+        self.ran(versioned, self.launch(first.parent, later.parent))
+        py = self.fake("first", "py.exe", "3.12", require="-3")
+        self.ran(py, self.launch(first.parent, later.parent))
+
+    def test_percent_signs_in_path_stay_literal(self):
+        # cmd expands %NAME% again in anything passed through CALL.
+        literal = self.fake("py%PICK%", "python.exe", "3.10")
+        self.fake("py315", "python.exe", "3.15")
+        self.ran(literal, self.launch(literal.parent, PICK="315"))
+        bare = self.fake("50%full", "python.exe", "3.12")
+        self.ran(bare, self.launch(bare.parent))
+
+    def test_forward_slashes_are_absolute_too(self):
+        fake = self.fake("forward", "python.exe", "3.12")
+        for entry in (fake.parent.as_posix(), fake.parent.as_posix() + "/"):
+            with self.subTest(entry=entry):
+                self.chosen(self.launch(entry))
 
     def test_relative_path_entries_are_never_probed(self):
         # A relative entry resolves against the current folder, which may hold any program.
-        result = self.launch(".", self.real.name, args=["--version"], cwd=self.real)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn(HINT, result.stderr)
+        result = self.launch(".", self.real.name, "C:", args=["--version"], cwd=self.real)
+        self.assert_hint(result)
         self.chosen(self.launch(".", self.real, cwd=self.real))
+
+    def test_an_empty_file_is_never_started(self):
+        # Windows can open a dialog for an empty .exe, which would stall the launcher.
+        empty = self.tmp / "empty/python.exe"
+        empty.parent.mkdir()
+        empty.touch()
+        fake = self.fake("next", "python.exe", "3.12")
+        self.ran(fake, self.launch(empty.parent, fake.parent))
 
     def test_missing_archive(self):
         (self.app / "orchalyst.pyz").unlink()
@@ -90,7 +207,7 @@ class WindowsLauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("Place orchalyst.pyz next to this launcher.", result.stderr)
 
-    def test_py_launcher_selects_python_3(self):
+    def test_installed_python_launcher_selects_python_3(self):
         system = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
         py = system / "py.exe"
         if not py.is_file():

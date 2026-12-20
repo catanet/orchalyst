@@ -12,11 +12,37 @@ set "CHECK=import sys; sys.exit(sys.version_info < (3, 10))"
 rem Substring syntax fails on an undefined variable, and setlocal keeps this change here.
 if not defined PATH set "PATH=;"
 set "DIRS=%PATH:"=%"
-rem Run each Python on PATH before choosing it. This skips Microsoft Store
-rem aliases, which only print an install hint, and versions before 3.10.
-for %%D in ("%DIRS:;=" "%") do if not defined PY call :probe "%%~D" py.exe -3
-for %%N in (python3.15.exe python3.14.exe python3.13.exe python3.12.exe python3.11.exe python3.10.exe python.exe python3.exe) do (
-  for %%D in ("%DIRS:;=" "%") do if not defined PY call :probe "%%~D" %%N
+rem Visit PATH in order and, in each folder, py -3 and then the python names
+rem below, using the first that runs Python 3.10 or later. This skips Microsoft
+rem Store aliases, which only print an install hint, and older versions.
+rem PATH text stays in FOR variables, which cmd never expands a second time.
+for %%D in ("%DIRS:;=" "%") do if not defined PY (
+  rem A relative entry would resolve against the current folder, so probe only
+  rem drive paths, with either slash, and UNC paths.
+  set "ABS="
+  for /f "tokens=1* delims=:" %%A in ("%%~D") do if not "%%~B"=="" (
+    set "ABS=1"
+    for /f "delims=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" %%X in ("%%~A") do set "ABS="
+    for /f "tokens=* delims=\/" %%C in ("%%~B") do if "%%~B"=="%%~C" set "ABS="
+  )
+  for /f "tokens=* delims=\/" %%C in ("%%~D") do (
+    if "%%~D"=="\\%%~C" set "ABS=1"
+    if "%%~D"=="//%%~C" set "ABS=1"
+  )
+  if defined ABS for %%N in (py.exe python3.15.exe python3.14.exe python3.13.exe python3.12.exe python3.11.exe python3.10.exe python.exe python3.exe) do (
+    if not defined PY for %%F in ("%%~D\%%N") do if exist "%%~F" (
+      rem An empty file that is not an app alias cannot run, and Windows may
+      rem show a dialog for it, so it is never started.
+      set "RUN=1"
+      if "%%~zF"=="0" set "RUN="
+      for /f "tokens=1* delims=l" %%X in ("x%%~aFx") do if not "%%~Y"=="" set "RUN=1"
+      if defined RUN if /i "%%N"=="py.exe" (
+        "%%~F" -3 -I -S -c "%CHECK%" <nul >nul 2>&1 && set "PY=%%~F" && set "PY_ARGS=-3"
+      ) else (
+        "%%~F" -I -S -c "%CHECK%" <nul >nul 2>&1 && set "PY=%%~F"
+      )
+    )
+  )
 )
 if not defined PY (
   echo orchalyst needs Python 3.10 or later, and none was found on PATH. 1>&2
@@ -26,15 +52,3 @@ if not defined PY (
 )
 "%PY%" %PY_ARGS% -I -S -B "%APP%" %*
 exit /b %errorlevel%
-
-:probe
-rem A relative PATH entry would resolve against the current folder, so probe
-rem only absolute ones: a drive path or a UNC path.
-if "%~1"=="" exit /b 1
-set "DIR=%~1"
-if not "%DIR:~1,2%"==":\" if not "%DIR:~0,2%"=="\\" exit /b 1
-if not exist "%DIR%\%~2" exit /b 1
-"%DIR%\%~2" %~3 -I -S -c "%CHECK%" >nul 2>&1 || exit /b 1
-set "PY=%DIR%\%~2"
-set "PY_ARGS=%~3"
-exit /b 0
