@@ -132,7 +132,7 @@ class ScreenTests(unittest.TestCase):
             ("saved, busy chat", busy, {}, [
                 ("Chat p-1 not switched: busy, unavailable or would require changing agent", "warn"),
                 ("Project settings saved and verified.", "warn"),
-                ("Recheck the chat after its next turn, or switch it yourself.", "muted"),
+                ("Apply again once the chat is idle on the target agent, or switch it yourself.", "muted"),
             ]),
             ("saved, switch pending", Fixture(), {"align": lambda *args, **kwargs: False}, [
                 ("Settings saved and verified.", "warn"), (pending, "warn"),
