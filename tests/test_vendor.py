@@ -20,7 +20,9 @@ class VendorRefreshTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        # refresh() resolves its own path, and on Windows that expands an 8.3 short
+        # name such as RUNNER~1 in TEMP, so compare against the resolved form.
+        root = Path(temp.name).resolve()
         self.dest = root / "orchalyst/vendor"
         self.dest.mkdir(parents=True)
         self.previous = self.dest.with_name(".vendor-previous")
