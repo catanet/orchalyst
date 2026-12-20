@@ -20,7 +20,7 @@ Thank you for helping. orchalyst reads private project settings and can change h
 
 ## Ways to help
 
-- **Platform checks.** CI runs on Ubuntu. Selected tests also passed locally on WSL 2 with Python 3.12.3, and tests simulate Windows CLI lookup, WSL discovery and SSH arguments, but CI has no dedicated WSL, native Windows, live SSH or macOS job. Running the commands on those platforms and reporting with the **Platform check** form helps most right now.
+- **Platform checks.** CI runs on Ubuntu and on Windows. Selected tests also passed locally on WSL 2 with Python 3.12.3, and tests simulate WSL discovery and SSH arguments, but CI has no dedicated WSL, live SSH or macOS job. Running the commands on those platforms and reporting with the **Platform check** form helps most right now.
 - **Bug reports.** See below.
 - **Fixes and features.** For anything beyond a small fix, open an issue first and describe the problem before the solution. A change to project writes, model routing, review delivery or the install path needs agreement on the design before code, including what users will see and how they recover if it fails.
 - **Documentation** corrections are welcome, through the **Documentation** form or a pull request.

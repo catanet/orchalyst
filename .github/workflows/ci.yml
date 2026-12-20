@@ -51,6 +51,34 @@ jobs:
       - name: Run the test suite
         run: uv run --no-project --python 3.10 python -m unittest discover -s tests -t .
 
+  tests-windows:
+    # The suite includes the msvcrt apply lock across two processes
+    # and orchalyst.cmd under cmd.exe. 3.10 runs without UTF-8 mode.
+    name: tests (Windows, Python ${{ matrix.python }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run the test suite
+        run: python -m unittest discover -s tests -t .
+      - name: Check the launcher and archive offline
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts/build_release.py
+          $expected = python -c "import orchalyst; print(orchalyst.__version__)"
+          $version = .\dist\orchalyst.cmd --version
+          if ($version -ne $expected) { throw "orchalyst.cmd printed '$version', expected '$expected'" }
+          python -I -S dist/orchalyst.pyz --help
+
   pyright:
     name: pyright
     runs-on: ubuntu-latest
@@ -71,7 +99,7 @@ jobs:
   ci:
     name: ci
     if: ${{ always() }}
-    needs: [tests, tests-floor, pyright]
+    needs: [tests, tests-floor, tests-windows, pyright]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

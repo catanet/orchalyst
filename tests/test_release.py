@@ -329,19 +329,24 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_ci_matrix_includes_every_supported_python(self):
         ci = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
-        [matrix] = re.findall(r"(?m)^        python: (\[.+\])$", ci)
-        self.assertEqual(json.loads(matrix), ["3.11", "3.12", "3.13", "3.14", "3.15"])
+        [linux, windows] = re.findall(r"(?m)^        python: (\[.+\])$", ci)
+        self.assertEqual(json.loads(linux), ["3.11", "3.12", "3.13", "3.14", "3.15"])
         self.assertIn("uv run --no-project --python 3.10", ci)
+        # Windows runs the floor, without UTF-8 mode, and the newest Python.
+        self.assertEqual(json.loads(windows), ["3.10", "3.15"])
+        self.assertRegex(ci, r"(?m)^  tests-windows:\n(?:    .*\n)*    runs-on: windows-latest\n")
         self.assertRegex(ci, r"(?m)^  ci:\n    name: ci\n")
         aggregate = ci.split("\n  ci:\n", 1)[1]
         [needs] = re.findall(r"(?m)^    needs: \[(.+)\]$", aggregate)
-        self.assertCountEqual(needs.split(", "), ["tests", "tests-floor", "pyright"])
+        self.assertCountEqual(needs.split(", "), ["tests", "tests-floor", "tests-windows", "pyright"])
 
     def test_ci_discovers_tests_from_the_repository_root(self):
         ci = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
         commands = re.findall(r"(?m)^        run: (.*python -m unittest discover[^\n]*)$", ci)
         discover = "python -m unittest discover -s tests -t ."
-        self.assertCountEqual(commands, [discover, "uv run --no-project --python 3.10 " + discover])
+        self.assertCountEqual(
+            commands, [discover, "uv run --no-project --python 3.10 " + discover, discover]
+        )
 
 
 class LauncherTests(unittest.TestCase):
