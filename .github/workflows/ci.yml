@@ -71,13 +71,21 @@ jobs:
       - name: Run the test suite
         run: python -m unittest discover -s tests -t .
       - name: Check the launcher and archive offline
+        # PowerShell does not stop on a failed native command by itself,
+        # so check the exit code after each one.
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
+          function Assert-Exit([string] $step) {
+            if ($LASTEXITCODE -ne 0) { throw "$step exited with $LASTEXITCODE" }
+          }
           python scripts/build_release.py
+          Assert-Exit "build_release.py"
           $expected = python -c "import orchalyst; print(orchalyst.__version__)"
+          Assert-Exit "reading the version"
           $version = .\dist\orchalyst.cmd --version
+          Assert-Exit "orchalyst.cmd --version"
           if ($version -ne $expected) { throw "orchalyst.cmd printed '$version', expected '$expected'" }
           python -I -S dist/orchalyst.pyz --help
+          Assert-Exit "orchalyst.pyz --help"
 
   pyright:
     name: pyright

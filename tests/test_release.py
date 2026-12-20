@@ -340,6 +340,18 @@ class ReleaseGateTests(unittest.TestCase):
         [needs] = re.findall(r"(?m)^    needs: \[(.+)\]$", aggregate)
         self.assertCountEqual(needs.split(", "), ["tests", "tests-floor", "tests-windows", "pyright"])
 
+    def test_windows_ci_checks_every_native_exit_code(self):
+        ci = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
+        step = ci.split("      - name: Check the launcher and archive offline\n", 1)[1]
+        lines = [line.strip() for line in step.split("\n\n", 1)[0].splitlines()]
+        lines = lines[lines.index("run: |") + 1:]
+        native = [i for i, line in enumerate(lines) if re.match(r"(?:\$\w+ = )?(?:python|\.\\dist\\)", line)]
+        self.assertEqual(len(native), 4)
+        for i in native:
+            with self.subTest(line=lines[i]):
+                self.assertRegex(lines[i + 1], r'^Assert-Exit "[^"]+"$')
+        self.assertNotIn("PSNativeCommandUseErrorActionPreference", step.split("\n\n", 1)[0])
+
     def test_ci_discovers_tests_from_the_repository_root(self):
         ci = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
         commands = re.findall(r"(?m)^        run: (.*python -m unittest discover[^\n]*)$", ci)
