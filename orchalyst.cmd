@@ -41,6 +41,9 @@ if not "!BARE!"=="!P!" (
   rem unmatched quote never hides the entries after it.
   if defined INQ set "DIRS=!BARE:;=|!"
 )
+rem FOR would treat a ? as a wildcard, so it becomes a less-than sign, which no
+rem folder name contains. The extended-length prefix \\?\ is rejected below.
+set "DIRS=!DIRS:?=<!"
 rem Visit PATH in order and, in each folder, py -3 and then the python names
 rem below, using the first that runs Python 3.10 or later. This skips Microsoft
 rem Store aliases, which only print an install hint, and older versions.
@@ -61,6 +64,8 @@ for %%D in ("!DIRS:|=" "!") do if not defined PY (
   for /f "eol=| tokens=* delims=\/" %%C in ("%%~D") do (
     if "%%~D"=="\\%%~C" set "ABS=1"
     if "%%~D"=="//%%~C" set "ABS=1"
+    rem Extended-length \\?\ and device \\.\ paths are not supported.
+    for /f "eol=| tokens=1 delims=\/" %%E in ("%%~C") do if "%%~E"=="<" (set "ABS=") else if "%%~E"=="." set "ABS="
   )
   if defined ABS for %%N in (py.exe python3.15.exe python3.14.exe python3.13.exe python3.12.exe python3.11.exe python3.10.exe python.exe python3.exe) do (
     if not defined PY for %%F in ("%%~D\%%N") do if exist "%%~F" (

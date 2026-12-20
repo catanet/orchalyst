@@ -399,6 +399,18 @@ class LauncherTests(unittest.TestCase):
         lines = {line.strip() for line in (ROOT / "orchalyst.cmd").read_text(encoding="ascii").splitlines()}
         rules = {
             "a bar in PATH never splits an entry": 'set "P=!PATH:|=<!"',
+            "quotes start the walk": 'if not "!BARE!"=="!P!" (',
+            "the loop splits only at marked boundaries": 'for %%D in ("!DIRS:|=" "!") do if not defined PY (',
+            "no entry is a wildcard": 'set "DIRS=!DIRS:?=<!"',
+            "extended-length and device paths": (
+                'for /f "eol=| tokens=1 delims=\\/" %%E in ("%%~C") do if "%%~E"=="<" (set "ABS=") '
+                'else if "%%~E"=="." set "ABS="'
+            ),
+            "each entry starts unchecked": 'set "ABS="',
+            "a drive is letters": (
+                'for /f "eol=| delims=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" %%X in ("%%~A") '
+                'do set "ABS="'
+            ),
             "quotes are tracked": 'if "!C!"=="!Q!" (',
             "a quote toggles quoting": 'if defined INQ (set "INQ=") else set "INQ=1"',
             "a quoted semicolon stays in its entry": 'if defined INQ (set "DIRS=!DIRS!;") else set "DIRS=!DIRS!|"',
@@ -415,9 +427,9 @@ class LauncherTests(unittest.TestCase):
         # FOR /F skips a line starting with its eol character, ; by default, as in "C:;tools".
         checks = [
             line for line in lines
-            if line.startswith("for /f") and any(part in line for part in ("%%~A", "%%~B", "%%~D"))
+            if line.startswith("for /f") and any(part in line for part in ("%%~A", "%%~B", "%%~C", "%%~D"))
         ]
-        self.assertEqual(len(checks), 4)
+        self.assertEqual(len(checks), 5)
         for line in checks:
             with self.subTest(line=line):
                 self.assertIn('"eol=| ', line)

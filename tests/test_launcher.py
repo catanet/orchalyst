@@ -211,9 +211,49 @@ class WindowsLauncherTests(unittest.TestCase):
         self.assertEqual(self.calls(relative), [])
         self.ran(relative, self.launch('"' + str(relative.parent) + '"', later.parent))
 
-    def test_unc_entries_and_carets(self):
-        result = self.chosen(self.launch("\\\\?\\" + str(self.real)))
-        self.assertTrue(os.path.samefile(result["exe"], sys.executable))
+    def test_absolute_check_accepts_drive_and_unc_folders_only(self):
+        # Run the launcher's own check on each entry; it reads no file, so the UNC
+        # server below never has to exist.
+        lines = (ROOT / "orchalyst.cmd").read_text(encoding="ascii").splitlines()
+        start = lines.index('  set "ABS="')
+        end = next(i for i, line in enumerate(lines) if line.startswith("  if defined ABS for %%N"))
+        cases = {
+            "C:\\x": True, "C:/x": True, "C:\\": True, "C:\\;tools": True,
+            "\\\\server\\share\\dir": True, "//server/share/dir": True,
+            "C:": False, "C:x": False, "C:;tools": False, ".": False, "x": False, "\\x": False,
+            "\\\\<\\C:\\x": False, "\\\\.\\C:\\x": False, "x<C:\\y": False,
+        }
+        entries = " ".join('"' + entry + '"' for entry in cases)
+        harness = self.tmp / "check.cmd"
+        harness.write_text(
+            "\r\n".join([
+                "@echo off", "setlocal DisableDelayedExpansion",
+                "for %%D in (" + entries + ") do (",
+                *lines[start:end],
+                "  if defined ABS (echo accept %%~D) else echo reject %%~D",
+                ")", "",
+            ]),
+            encoding="ascii",
+        )
+        with allow_program(harness):
+            result = subprocess.run(
+                [str(harness)], capture_output=True, text=True, timeout=60, check=False,
+                env={
+                    "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+                    "COMSPEC": os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"),
+                },
+            )
+        verdicts = dict(line.split(" ", 1)[::-1] for line in result.stdout.splitlines())
+        self.assertEqual(verdicts, {entry: "accept" if ok else "reject" for entry, ok in cases.items()})
+
+    def test_extended_length_and_device_entries_are_skipped(self):
+        # FOR treats ? as a wildcard, and these prefixes are not supported.
+        later = self.fake("later", "python.exe", "3.12")
+        for prefix in ("\\\\?\\", "\\\\.\\"):
+            with self.subTest(prefix=prefix):
+                self.ran(later, self.launch(prefix + str(self.real), later.parent))
+
+    def test_a_caret_in_a_folder_name(self):
         caret = self.fake("caret^x", "python.exe", "3.12")
         self.ran(caret, self.launch(caret.parent))
 
