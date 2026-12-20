@@ -163,6 +163,33 @@ class HostTests(unittest.TestCase):
             ):
                 core.Host(wsl="Demo")
 
+    def test_windows_path_entries_may_be_quoted(self):
+        # Windows lets a quoted PATH entry name a folder, even one whose name holds the separator.
+        with temp_env() as home, patch.object(core, "WIN", True):
+            sep = os.pathsep
+            for name in ("OpenSSH", "Open" + sep + "SSH"):
+                with self.subTest(folder=name):
+                    folder = home / name
+                    folder.mkdir()
+                    (folder / "ssh.exe").touch()
+                    for entry in ('"' + str(folder) + '"', str(home / "none") + sep + '"' + str(folder) + '"'):
+                        os.environ["PATH"] = entry
+                        self.assertEqual(core.find_program(("ssh.exe",)), str(folder / "ssh.exe"))
+                    (folder / "ssh.exe").unlink()
+            plain = home / "plain"
+            plain.mkdir()
+            (plain / "ssh.exe").touch()
+            os.environ["PATH"] = str(plain)
+            self.assertEqual(core.find_program(("ssh.exe",)), str(plain / "ssh.exe"))
+            # An unmatched quote hides no later entry.
+            os.environ["PATH"] = '"' + str(home / "none") + sep + str(plain)
+            self.assertEqual(core.find_program(("ssh.exe",)), str(plain / "ssh.exe"))
+            # Extended-length and device paths are not supported, as in the launcher.
+            for prefix in ("\\\\?\\", "\\\\.\\", "//?/", "//./"):
+                with self.subTest(prefix=prefix):
+                    os.environ["PATH"] = prefix + str(plain)
+                    self.assertIsNone(core.find_program(("ssh.exe",)))
+
     def test_windows_programs_never_come_from_the_working_directory(self):
         # Windows process creation searches the working directory before PATH.
         args = argparse.Namespace(local=False, ssh=None, reviews=False)

@@ -100,6 +100,27 @@ def run(args, data=None, timeout=18, what="command"):
     return p.stdout.decode("utf-8-sig", "replace").replace("\x00", "").strip()
 
 
+def path_entries():
+    """PATH folders in order. On Windows, as in cmd, a quoted entry may hold the separator."""
+    text = os.environ.get("PATH")
+    if not WIN or text is None:
+        return os.get_exec_path()
+    entries, current, quoted = [], "", False
+    for char in text:
+        if char == '"':
+            quoted = not quoted
+        elif char == os.pathsep and not quoted:
+            entries.append(current)
+            current = ""
+        else:
+            current += char
+    entries.append(current)
+    if quoted:  # An unmatched quote hides no later entry.
+        entries = text.replace('"', "").split(os.pathsep)
+    # Extended-length and device paths are not supported, as in the launcher.
+    return [entry for entry in entries if entry.replace("/", "\\")[:4] not in ("\\\\?\\", "\\\\.\\")]
+
+
 def find_program(names, directories=()):
     """Return the first match in directories, then PATH, as an absolute path, or None.
 
@@ -107,7 +128,7 @@ def find_program(names, directories=()):
     location explicitly, skip the working directory and pass the absolute path to the child.
     """
     cwd = Path.cwd().resolve()
-    for directory in [*directories, *(Path(entry) for entry in os.get_exec_path() if entry)]:
+    for directory in [*directories, *(Path(entry) for entry in path_entries() if entry)]:
         if not directory.is_absolute():
             continue
         try:
