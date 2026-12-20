@@ -247,7 +247,7 @@ class RecoveryTests(unittest.TestCase):
             "session", "switch", "p-1", "--model", self.goal[1], "--effort", "high"
         )
         pause.assert_not_called()
-        self.assertIn("next turn", self.output.getvalue())
+        self.assertIn("Chat switch pending or unconfirmed", self.output.getvalue())
         self.assertNotIn("verified complete", self.output.getvalue())
         self.assertNotIn("verified idle chat", self.output.getvalue())
         self.assertEqual(self.h.p["config"], self.desired)

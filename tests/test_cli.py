@@ -1,6 +1,7 @@
 """Exercise the CLI in process, with only the synthetic ao on PATH."""
 
 import copy
+import hashlib
 import io
 import json
 import os
@@ -14,6 +15,11 @@ from unittest.mock import patch
 from tests.helpers import FAKE_AO, HOSTILE, temp_env, written
 from orchalyst import cli, core
 from tests.test_policy import Fixture, catalog
+
+
+def revision(config):
+    """The synthetic daemon derives each revision from the stored content, as the real one does."""
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:16]
 
 
 class NextTurn(Fixture):
@@ -51,7 +57,14 @@ class CliTests(unittest.TestCase):
         self.home = stack.enter_context(temp_env())
         self.file = self.home / "fake-ao.json"
         h = Fixture()
-        h.p["configRevision"] = "v1"
+        # The daemon only ever stores and returns a normalized config.
+        h.p["config"].update(
+            agentConfig={},
+            trackerIntake={},
+            orchestrator={"agentConfig": {}},
+            reviewers=[{"harness": "codex", "agentConfig": {}}],
+        )
+        h.p["configRevision"] = revision(h.p["config"])
         schema = h.get()
         schema["body"]["properties"]["baseRevision"] = {}
         self.state = {
@@ -69,10 +82,10 @@ class CliTests(unittest.TestCase):
         self.file.write_text(json.dumps(self.state), encoding="utf-8")
 
     def calls(self):
-        return [
-            json.loads(line)
-            for line in (self.home / "calls.jsonl").read_text(encoding="utf-8").splitlines()
-        ]
+        log = self.home / "calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
     def invoke(self, expected, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -150,6 +163,8 @@ class CliTests(unittest.TestCase):
         self.assertFalse(core.ROOT.exists())
         self.assertEqual(self.file.read_bytes(), before)
         self.invoke(0, "setup", "p", "--align-idle", "--apply")
+        set_up = json.loads(self.file.read_bytes())["projects"]["p"]
+        self.assertNotEqual(set_up["configRevision"], json.loads(before)["projects"]["p"]["configRevision"])
         backup = next(core.ROOT.glob("backups/*"))
         calls = self.calls()
         self.assertLess(
@@ -168,8 +183,113 @@ class CliTests(unittest.TestCase):
         self.invoke(0, "restore", "p", str(backup), "--align-idle")
         self.assertEqual(self.file.read_bytes(), saved)
         self.invoke(0, "restore", "p", str(backup), "--align-idle", "--apply")
-        self.assertEqual(json.loads(self.file.read_bytes()), json.loads(before))
+        # Identical content gets its revision back, so the restore returns the whole state.
+        after = json.loads(self.file.read_bytes())
+        self.assertNotEqual(after["projects"]["p"]["configRevision"], set_up["configRevision"])
+        self.assertEqual(after, json.loads(before))
         self.assertNotIn(["call", "agent.models", "--input", "-"], self.calls()[prior:])
+
+    def test_synthetic_daemon_replaces_normalizes_and_syncs_like_the_real_one(self):
+        h = core.Host()
+        project = h.project("p")
+        config = {k: v for k, v in project["config"].items() if k != "reviewers"}
+        config.update(autoReview=False, worker={"agent": "codex"})
+        echo = h.call(
+            "project.configure", id="p", baseRevision=project["configRevision"], config=config
+        )
+        saved = h.project("p")
+        self.assertEqual(echo["project"], saved)
+        self.assertNotEqual(saved["configRevision"], project["configRevision"])
+        self.assertEqual(saved["configRevision"], revision(saved["config"]))
+        h.call("project.configure", id="p", baseRevision=saved["configRevision"], config=config)
+        self.assertEqual(h.project("p"), saved)
+        self.assertNotIn("reviewers", saved["config"])
+        self.assertNotIn("autoReview", saved["config"])
+        self.assertEqual(saved["config"]["worker"], {"agent": "codex", "agentConfig": {}})
+        h.cli("session", "switch", "p-1", "--model", "claude-haiku-5-5", "--effort", "low")
+        self.assertEqual(
+            h.project("p")["config"]["orchestrator"],
+            {"agent": "claude-code", "agentConfig": {"model": "claude-haiku-5-5"}},
+        )
+
+    def test_concurrent_save_is_refused_with_the_daemon_reason(self):
+        expected = copy.deepcopy(self.state)
+        config = expected["projects"]["p"]["config"]
+        config["autoInjectCI"] = not config["autoInjectCI"]
+        expected["projects"]["p"]["configRevision"] = revision(config)
+        self.state["raceConfigure"] = True
+        self.save()
+        out, err = self.invoke(3, "setup", "p", "--apply")
+        self.assertIn("backup", out)
+        self.assertEqual(
+            err,
+            "orchalyst: call project.configure: PROJECT_CONFIG_CHANGED (exit 1). "
+            "Project settings not written as requested. Inspect the readback and backup.\n",
+        )
+        configures = [c for c in self.calls() if c[:2] == ["call", "project.configure"]]
+        self.assertEqual(len(configures), 1)
+        # Only the other client's edit landed: no partial or retried write.
+        self.assertEqual(json.loads(self.file.read_bytes()), expected)
+
+    def test_readback_is_a_fresh_read_not_the_echo(self):
+        sessions = copy.deepcopy(self.state["sessions"])
+        self.state["driftAfterConfigure"] = True
+        self.save()
+        out, err = self.invoke(3, "setup", "p", "--align-idle", "--apply")
+        self.assertIn("backup", out)
+        self.assertNotIn("verified", out)
+        self.assertEqual(
+            err, "orchalyst: Readback mismatch. Inspect backup before retry: autoInjectCI\n"
+        )
+        self.assertNotIn("session", [c[0] for c in self.calls()])
+        # The whole state: the saved echo plus only the other client's edit, chat untouched.
+        state = json.loads(self.file.read_bytes())
+        echo = state["echo"]
+        config = dict(echo["config"], autoInjectCI=not echo["config"]["autoInjectCI"])
+        expected = {k: v for k, v in self.state.items() if k != "driftAfterConfigure"}
+        expected.update(
+            projects={"p": dict(echo, config=config, configRevision=revision(config))},
+            sessions=sessions,
+            echo=echo,
+        )
+        self.assertEqual(state, expected)
+
+    def test_switch_first_accepts_unchanged_defaults_when_the_switch_syncs_nothing(self):
+        # A saved, verified alias and a full-ID chat: setup and restore each need a save and
+        # switch first, and the effort-only switch leaves the saved defaults alone.
+        self.state["models"]["claude-code"].append({"id": "opus", "label": "Opus 5.5"})
+        project = self.state["projects"]["p"]
+        project["config"]["orchestrator"] = {
+            "agent": "claude-code", "agentConfig": {"model": "opus", "effort": "xhigh"},
+        }
+        project["configRevision"] = revision(project["config"])
+        self.state["sessions"][0].update(model="claude-opus-5-5", effort="xhigh")
+        self.save()
+        before = json.loads(self.file.read_bytes())
+        for args in (("setup", "p"), ("restore", "p", "BACKUP")):
+            with self.subTest(command=args[0]):
+                if args[0] == "restore":
+                    args = ("restore", "p", str(next(core.ROOT.glob("backups/*"))))
+                prior = len(self.calls())
+                out, err = self.invoke(0, *args, "--align-idle", "--apply")
+                self.assertEqual(err, "")
+                self.assertIn("verified complete project config", out)
+                calls = self.calls()[prior:]
+                switch = next(i for i, c in enumerate(calls) if c[:2] == ["session", "switch"])
+                self.assertNotIn("--model", calls[switch])
+                self.assertLess(switch, calls.index(["call", "project.configure", "--input", "-"]))
+                saved = json.loads(self.file.read_bytes())["projects"]["p"]["config"]
+                self.assertEqual(saved["orchestrator"]["agentConfig"]["model"], "opus")
+        self.assertEqual(json.loads(self.file.read_bytes()), before)
+
+    def test_a_save_the_daemon_stores_differently_fails_closed(self):
+        # A stored config the daemon would normalize on save, such as one from an older build.
+        self.state["projects"]["p"]["config"]["reviewers"] = [{"harness": "codex"}]
+        self.save()
+        out, err = self.invoke(3, "setup", "p", "--apply")
+        self.assertIn("backup", out)
+        self.assertNotIn("verified", out)
+        self.assertEqual(err, "orchalyst: Readback mismatch. Inspect backup before retry: reviewers\n")
 
     def test_usage_errors_show_the_command_synopsis(self):
         for args in (
@@ -353,8 +473,8 @@ class CliTests(unittest.TestCase):
     def assert_pending(self, *args):
         out, err = self.invoke(1, *args)
         self.assertEqual(err, "")
-        self.assertIn("pending until the chat's next turn", out)
-        self.assertIn("orchalyst check p", out)
+        self.assertIn("Chat switch pending or unconfirmed", out)
+        self.assertIn("orchalyst check p --json", out)
         self.assertNotIn("verified complete", out)
         self.assertNotIn("verified idle chat", out)
         return out
@@ -438,7 +558,7 @@ class CliTests(unittest.TestCase):
                 out, err = self.invoke(0, *args, "--align-idle")
                 self.assertEqual(err, "")
                 self.assertIn("DRY RUN", out)
-                self.assertIn("pending until", out)
+                self.assertIn("pending or unconfirmed", out)
                 self.assertIn("orchalyst clear-pending p --apply", out)
                 self.assertEqual(marker.read_bytes(), state)
                 self.assertEqual(h.p, saved)
@@ -619,7 +739,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("No active chat", out)
             h.live.update(id="p-2", isTerminated=False)
             out, _ = self.invoke(0, "setup", "p", "--align-idle")
-            self.assertNotIn("pending until", out)
+            self.assertNotIn("pending or unconfirmed", out)
             self.invoke(0, "restore", "p", str(source), "--align-idle", "--apply")
             self.assertEqual(h.p, original)
             self.assertTrue(marker.exists())
