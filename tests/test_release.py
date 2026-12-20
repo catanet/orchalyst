@@ -334,6 +334,11 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn("uv run --no-project --python 3.10", ci)
         # Windows runs the floor, without UTF-8 mode, and the newest Python.
         self.assertEqual(json.loads(windows), ["3.10", "3.15"])
+        # Without pip's launcher stub the fake-interpreter launcher tests would only skip.
+        windows_job = ci.split("\n  tests-windows:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertLess(
+            windows_job.index("assert distlib_launcher()"), windows_job.index("unittest discover")
+        )
         self.assertRegex(ci, r"(?m)^  tests-windows:\n(?:    .*\n)*    runs-on: windows-latest\n")
         self.assertRegex(ci, r"(?m)^  ci:\n    name: ci\n")
         aggregate = ci.split("\n  ci:\n", 1)[1]
@@ -345,6 +350,12 @@ class ReleaseGateTests(unittest.TestCase):
         step = ci.split("      - name: Check the launcher and archive offline\n", 1)[1]
         lines = [line.strip() for line in step.split("\n\n", 1)[0].splitlines()]
         lines = lines[lines.index("run: |") + 1:]
+        # The helper must fail the step; a no-op version would make every check below pass.
+        self.assertEqual(lines[:3], [
+            "function Assert-Exit([string] $step) {",
+            'if ($LASTEXITCODE -ne 0) { throw "$step exited with $LASTEXITCODE" }',
+            "}",
+        ])
         native = [i for i, line in enumerate(lines) if re.match(r"(?:\$\w+ = )?(?:python|\.\\dist\\)", line)]
         self.assertEqual(len(native), 4)
         for i in native:

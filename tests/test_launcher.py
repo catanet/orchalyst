@@ -4,15 +4,16 @@ import importlib.util
 import io
 import json
 import os
-import platform
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 import zipapp
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from tests import allow_program
 
@@ -52,9 +53,23 @@ def distlib_launcher():
     spec = importlib.util.find_spec("pip")
     if spec is None or not spec.submodule_search_locations:
         return None
-    name = "t64-arm.exe" if platform.machine().upper() == "ARM64" else "t64.exe"
+    # sysconfig reads the build platform; platform.machine() can start "cmd /c ver".
+    name = "t64-arm.exe" if sysconfig.get_platform() == "win-arm64" else "t64.exe"
     path = Path(next(iter(spec.submodule_search_locations))) / "_vendor/distlib" / name
     return path if path.is_file() else None
+
+
+class FixtureTests(unittest.TestCase):
+    def test_finding_the_launcher_stub_starts_no_process(self):
+        # On Windows before Python 3.12, platform.machine() first runs "cmd /c ver", which
+        # the suite guard refuses before a single fake interpreter exists.
+        refused = AssertionError("starts cmd /c ver on Windows")
+        with (
+            patch("platform.uname", side_effect=refused),
+            patch("platform.machine", side_effect=refused),
+            patch("subprocess.Popen", side_effect=AssertionError("started a process")),
+        ):
+            distlib_launcher()
 
 
 @unittest.skipUnless(os.name == "nt", "Windows launcher")
