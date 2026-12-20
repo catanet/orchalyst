@@ -7,7 +7,7 @@ import contextlib
 import io
 import json
 import os
-import platform
+import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -462,4 +462,5 @@ def open_page(item: Entry, *, on_apply_start=None):
 
 
 def host_label():
-    return os.environ.get("WSL_DISTRO_NAME") or platform.node() or "Local"
+    # platform.node() starts "cmd /c ver" on Windows before Python 3.12.
+    return os.environ.get("WSL_DISTRO_NAME") or socket.gethostname() or "Local"

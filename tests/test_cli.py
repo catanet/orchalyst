@@ -102,6 +102,26 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("EXTRA", os.environ)
             self.assertNotEqual(core.ROOT.parent, self.home)
 
+    def test_text_output_survives_a_legacy_code_page(self):
+        # Before Python 3.15, Windows encodes redirected output with the ANSI code page.
+        name = "caf\u00e9-\U0001f680"
+        self.state["sessions"][0]["id"] = name
+        self.state["projects"][name] = {"id": name, "config": {}}
+        self.save()
+        for args in (("check", "p"), ("inventory", "--local")):
+            with self.subTest(args=args):
+                out, err = (io.TextIOWrapper(io.BytesIO(), encoding="cp1252") for _ in range(2))
+                with (
+                    patch.object(sys, "argv", ["orchalyst", *args]),
+                    patch.object(sys, "stdout", out),
+                    patch.object(sys, "stderr", err),
+                ):
+                    self.assertEqual(cli.main(), 1)
+                out.flush()
+                err.flush()
+                self.assertIn("caf\u00e9-?", out.buffer.getvalue().decode("cp1252"))
+                self.assertEqual(err.buffer.getvalue(), b"")
+
     def test_text_sanitizes_ids_and_review_data_but_json_preserves_them(self):
         self.state["sessions"].append(
             dict(id=HOSTILE, projectId="p", kind="worker", prs=[{"state": "open"}])

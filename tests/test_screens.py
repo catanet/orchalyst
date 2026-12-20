@@ -242,3 +242,15 @@ class ScreenTests(unittest.TestCase):
             ("WARNING: Workers request a built-in review: on", "warn"),
             ("Project settings saved and verified.", ""),
         ])
+
+class HostLabelTests(unittest.TestCase):
+    def test_host_label_reads_the_name_without_starting_a_process(self):
+        # On Windows before Python 3.12, platform.node() starts "cmd /c ver" to read the version.
+        with (
+            patch.dict(os.environ, {"WSL_DISTRO_NAME": ""}),
+            patch("socket.gethostname", return_value="demo"),
+            patch("platform.uname", side_effect=AssertionError("starts a process on Windows")),
+        ):
+            self.assertEqual(screens.host_label(), "demo")
+        with patch.dict(os.environ, {"WSL_DISTRO_NAME": "Demo"}):
+            self.assertEqual(screens.host_label(), "Demo")

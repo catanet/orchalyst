@@ -7,14 +7,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.helpers import temp_env
+from tests.helpers import SYMLINKS, ssh_host, temp_env
 from orchalyst import core
 from tests.test_policy import Fixture
 
 
 class CatalogTests(unittest.TestCase):
     def models(self, rows):
-        host = core.Host(ssh="demo")
+        host = ssh_host(ssh="demo")
 
         def fake(action, agent, catalogOnly):
             return {"agentId": agent, "models": rows if agent == "claude-code" else []}
@@ -51,7 +51,7 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn("verifiedAlias", models["opus"])
 
     def test_grant_refusal_propagates(self):
-        host = core.Host(ssh="demo")
+        host = ssh_host(ssh="demo")
         with (
             patch.object(host, "call", side_effect=core.Issue("GRANT_REFUSED")),
             self.assertRaisesRegex(core.Issue, "GRANT_REFUSED"),
@@ -60,6 +60,7 @@ class CatalogTests(unittest.TestCase):
 
 
 class HostTests(unittest.TestCase):
+    @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
     def test_windows_ao_lookup(self):
         with temp_env() as home, patch.object(core, "WIN", True):
             cwd = home / "working"
@@ -81,7 +82,7 @@ class HostTests(unittest.TestCase):
                 os.environ["PATH"] = os.pathsep.join(
                     ["", ".", "relative", str(cwd), str(link), str(path)]
                 )
-                with patch.object(core.shutil, "which", return_value=str(cwd / "ao.exe")):
+                with patch("shutil.which", return_value=str(cwd / "ao.exe")):
                     self.assertEqual(core.local_ao(), str(user / "ao.exe"))
                     (user / "ao.exe").unlink()
                     self.assertEqual(core.local_ao(), str(fixed / "ao.exe"))
@@ -114,7 +115,7 @@ class HostTests(unittest.TestCase):
         self.assertIn("host alias", rows[-1]["warnings"][0])
 
     def test_ssh_argv_and_read_only_actions(self):
-        h = core.Host(ssh="box")
+        h = ssh_host(ssh="box")
         with patch.object(core, "run", return_value="{}") as run:
             h.call("project.get", id="p")
             run.assert_called_once_with(
@@ -136,24 +137,65 @@ class HostTests(unittest.TestCase):
 
     def test_wsl_argv_and_inventory(self):
         with (
-            temp_env(),
+            temp_env() as home,
             patch.object(core, "WIN", True),
-            patch.object(core.shutil, "which", return_value="wsl.exe"),
             patch.object(core, "local_ao", return_value="fake"),
             patch.object(core, "run", side_effect=[
                 '{"projects":[]}', "docker-desktop\nDemo\n", "/home/demo", '{"projects":[]}',
             ]) as run,
         ):
+            wsl = home / "System32/wsl.exe"
+            wsl.parent.mkdir()
+            wsl.touch()
+            os.environ["PATH"] = str(wsl.parent)
             rows = core.inventory_rows(argparse.Namespace(local=False, ssh=None, reviews=False))
             self.assertEqual([x["host"] for x in rows], ["windows", "wsl:Demo"])
-            prefix = ["wsl.exe", "-d", "Demo", "--exec"]
+            self.assertEqual(run.call_args_list[1].args[0], [str(wsl), "--list", "--running", "--quiet"])
+            prefix = [str(wsl), "-d", "Demo", "--exec"]
             self.assertEqual(run.call_args_list[2].args[0], prefix + ["sh", "-c", "echo ~"])
             self.assertEqual(
                 run.call_args_list[3].args[0],
                 prefix + ["/home/demo/.local/bin/ao", "project", "ls", "--json"],
             )
-        with patch.object(core, "run", return_value="~"), self.assertRaises(core.Issue):
-            core.Host(wsl="Demo")
+            with (
+                patch.object(core, "run", return_value="~"),
+                self.assertRaisesRegex(core.Issue, "Cannot locate WSL user home"),
+            ):
+                core.Host(wsl="Demo")
+
+    def test_windows_programs_never_come_from_the_working_directory(self):
+        # Windows process creation searches the working directory before PATH.
+        args = argparse.Namespace(local=False, ssh=None, reviews=False)
+        with temp_env() as home, patch.object(core, "WIN", True):
+            cwd, system = home / "working", home / "System32"
+            for directory in (cwd, system):
+                directory.mkdir()
+            for name in ("ssh.exe", "wsl.exe"):
+                (cwd / name).touch()
+            previous = Path.cwd()
+            os.chdir(cwd)
+            try:
+                os.environ["PATH"] = os.pathsep.join(["", ".", str(cwd), str(system)])
+                with (
+                    patch.object(core, "run", return_value='{"projects":[]}') as run,
+                    patch.object(core, "local_ao", return_value="fake"),
+                ):
+                    with self.assertRaisesRegex(core.Issue, "^SSH client not found$"):
+                        core.Host(ssh="demo")
+                    rows = core.inventory_rows(args)
+                    self.assertEqual([row["host"] for row in rows], ["windows"])
+                    self.assertEqual([call.args[0][1:] for call in run.call_args_list], [["project", "ls", "--json"]])
+                for name in ("ssh.exe", "wsl.exe"):
+                    (system / name).touch()
+                with patch.object(core, "run", return_value="/home/demo") as run:
+                    self.assertEqual(core.Host(ssh="demo").prefix[0], str(system / "ssh.exe"))
+                    self.assertEqual(core.Host(wsl="Demo").prefix[0], str(system / "wsl.exe"))
+                run.assert_called_once_with(
+                    [str(system / "wsl.exe"), "-d", "Demo", "--exec", "sh", "-c", "echo ~"],
+                    what="WSL user home",
+                )
+            finally:
+                os.chdir(previous)
 
     def test_incomplete_sessions_do_not_drop_a_host(self):
         h = Fixture()
@@ -180,6 +222,7 @@ class HostTests(unittest.TestCase):
 
 
 class InstructionTests(unittest.TestCase):
+    @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
     def test_rules_from_files_and_external_symlinks(self):
         with temp_env() as home:
             root = home / "project"

@@ -2,6 +2,7 @@
 Setup and restore preview changes unless you specify --apply."""
 
 import argparse
+import io
 import os
 import sys
 from typing import NoReturn
@@ -25,6 +26,11 @@ class Parser(argparse.ArgumentParser):
 
 def main():
     args = sys.argv[1:]
+    for stream in (sys.stdout, sys.stderr):
+        # Before Python 3.15, Windows encodes redirected output with the ANSI code page.
+        # Replace what it cannot encode rather than fail after printing part of a report.
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="replace")
     try:
         if sys.version_info < (3, 10):
             raise Issue("orchalyst requires Python 3.10 or later.")
