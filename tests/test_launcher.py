@@ -191,6 +191,17 @@ class WindowsLauncherTests(unittest.TestCase):
         py = self.fake("first", "py.exe", "3.12", require="-3")
         self.ran(py, self.launch(first.parent, later.parent))
 
+    def test_quoted_entries_keep_their_semicolons(self):
+        # Windows lets a quoted PATH entry name a folder whose name contains a semicolon.
+        for folder in ("tools;py", "R&D;py (x86) !x"):
+            with self.subTest(folder=folder):
+                fake = self.fake(folder, "python.exe", "3.12")
+                entry = '"' + str(fake.parent) + '"'
+                self.ran(fake, self.launch(self.tmp / "none", entry, self.real))
+        # Quotes around an entry without a semicolon are dropped as well.
+        plain = self.fake("quoted plain", "python.exe", "3.12")
+        self.ran(plain, self.launch('"' + str(plain.parent) + '"'))
+
     def test_percent_signs_in_path_stay_literal(self):
         # cmd expands %NAME% again in anything passed through CALL.
         literal = self.fake("py%PICK%", "python.exe", "3.10")

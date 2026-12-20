@@ -13,12 +13,37 @@ set "PY_ARGS="
 set "CHECK=import sys; sys.exit(sys.version_info < (3, 10))"
 rem Substring syntax fails on an undefined variable, and setlocal keeps this change here.
 if not defined PATH set "PATH=;"
-set "DIRS=%PATH:"=%"
+set "Q=""
+setlocal EnableDelayedExpansion
+rem Read PATH only through delayed expansion, which never expands its text again,
+rem and mark each boundary between entries with a vertical bar, which no folder
+rem name can contain.
+set "DIRS=!PATH:;=|!"
+set "BARE=!PATH:"=!"
+if not "!BARE!"=="!PATH!" (
+  rem A quoted entry may contain semicolons, so only those outside quotes are
+  rem boundaries, and the quotes themselves are dropped.
+  set "DIRS="
+  set "INQ="
+  for /l %%I in (0,1,32767) do (
+    set "C=!PATH:~%%I,1!"
+    if defined C (
+      if "!C!"=="!Q!" (
+        if defined INQ (set "INQ=") else set "INQ=1"
+      ) else if "!C!"==";" (
+        if defined INQ (set "DIRS=!DIRS!;") else set "DIRS=!DIRS!|"
+      ) else set "DIRS=!DIRS!!C!"
+    )
+  )
+)
 rem Visit PATH in order and, in each folder, py -3 and then the python names
 rem below, using the first that runs Python 3.10 or later. This skips Microsoft
 rem Store aliases, which only print an install hint, and older versions.
-rem PATH text stays in FOR variables, which cmd never expands a second time.
-for %%D in ("%DIRS:;=" "%") do if not defined PY (
+rem PATH text then stays in FOR variables, which cmd never expands a second time.
+for %%D in ("!DIRS:|=" "!") do if not defined PY (
+  rem The first pass turns delayed expansion off, so folder names keep every
+  rem exclamation mark before any entry is used.
+  if "!!"=="" endlocal
   rem A relative entry would resolve against the current folder, so probe only
   rem drive paths, with either slash, and UNC paths.
   set "ABS="

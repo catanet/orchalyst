@@ -380,15 +380,20 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(lines[:2], [b"@echo off", b"setlocal DisableDelayedExpansion"])
         # An inherited ERRORLEVEL variable would mask the exit code of the last line.
         self.assertEqual(lines[3], b'set "ERRORLEVEL="')
-        self.assertNotIn(b"!", data)
+        # Delayed expansion reads PATH and ends before any entry is used, so ! appears only there.
+        start = lines.index(b"setlocal EnableDelayedExpansion")
+        end = lines.index(b'  if "!!"=="" endlocal')
+        self.assertEqual([i for i, line in enumerate(lines) if b"!" in line and not start <= i <= end], [])
         self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
 
     def test_launcher_never_expands_path_text_twice(self):
         # CALL expands %NAME% again, so a PATH folder named py%NAME% would select another folder.
         text = (ROOT / "orchalyst.cmd").read_text(encoding="ascii")
         self.assertIsNone(re.search(r"(?im)^\s*(?:.*[\s(&|])?call\b", text))
-        # PATH text reaches commands only through FOR variables, never through a variable.
-        self.assertEqual(re.findall(r"%(\w+)(?::[^%]*)?%", text), ["APP", "USERPROFILE", "APP", "PATH", "DIRS", "CHECK", "CHECK", "PY", "PY_ARGS", "APP", "errorlevel"])
+        # PATH text is read only through delayed expansion and reaches commands only through
+        # FOR variables, never through a percent-expanded variable.
+        self.assertEqual(re.findall(r"%(\w+)(?::[^%]*)?%", text), ["APP", "USERPROFILE", "APP", "CHECK", "CHECK", "PY", "PY_ARGS", "APP", "errorlevel"])
+        self.assertNotIn("%PATH", text.upper())
 
 class VersionDocsTests(unittest.TestCase):
     def test_changelog_has_a_section_for_the_version(self):
