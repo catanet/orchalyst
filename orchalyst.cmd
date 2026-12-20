@@ -1,5 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
+rem A variable named ERRORLEVEL would hide the exit code that the last line returns.
+set "ERRORLEVEL="
 set "APP=%~dp0orchalyst.pyz"
 if not exist "%APP%" set "APP=%USERPROFILE%\.orchalyst\orchalyst.pyz"
 if not exist "%APP%" (

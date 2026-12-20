@@ -367,6 +367,8 @@ class LauncherTests(unittest.TestCase):
         data = (ROOT / "orchalyst.cmd").read_bytes()
         lines = data.split(b"\r\n")
         self.assertEqual(lines[:2], [b"@echo off", b"setlocal DisableDelayedExpansion"])
+        # An inherited ERRORLEVEL variable would mask the exit code of the last line.
+        self.assertEqual(lines[3], b'set "ERRORLEVEL="')
         self.assertNotIn(b"!", data)
         self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
 

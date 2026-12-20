@@ -145,6 +145,9 @@ class WindowsLauncherTests(unittest.TestCase):
             with self.subTest(code=code):
                 result = self.launch(self.real, args=["exit", str(code)])
                 self.assertEqual(result.returncode, code, result.stderr)
+        # A variable named ERRORLEVEL replaces the real exit code in %errorlevel%.
+        result = self.launch(self.real, args=["exit", "3"], ERRORLEVEL="0")
+        self.assertEqual(result.returncode, 3, result.stderr)
 
     def test_no_qualifying_python_prints_the_install_hint(self):
         for path in ([self.broken()], [], [""]):
