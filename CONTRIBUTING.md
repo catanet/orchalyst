@@ -44,7 +44,7 @@ Use the **Bug report** form. It asks what happened, how to reproduce it with a s
 4. **Exercise both paths** when behavior is shared: the command and its screen in the app. Confirm that read-only commands and previews still leave settings and chats unchanged.
 5. **Update what users see** in the same change: command help, the README, and `.github/assets/terminal.svg` when the home screen changes.
 
-Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) with a bare `<type>:` prefix and no scope in parentheses. The type is one of `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `perf`, `ci`, `build`, `style` or `revert`. The subject is lowercase, imperative and has no trailing period. Leave the second line blank and let the body say why. Keep every line to 70 columns, and use no em dashes and no trailers:
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) with a bare `<type>:` prefix and no scope in parentheses. The type is one of `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `perf`, `ci`, `build` or `style`. The subject is lowercase, imperative and has no trailing period. Leave the second line blank and let the body say why. Keep every line to 70 columns, and use no em dashes and no trailers:
 
 ```text
 fix: refuse a stale preview after a concurrent edit
