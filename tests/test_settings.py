@@ -537,6 +537,7 @@ class AppliedTests(StateTests):
                 with self.assertRaises(files.Issue) as caught:
                     settings.load_applied(self.root, "p")
                 self.assertIn(str(self.file), str(caught.exception))
+                self.assertRegex(str(caught.exception), r"\. Remove it, then run setup\.$")
 
     @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
     def test_a_symbolic_link_is_refused(self):
@@ -549,7 +550,8 @@ class AppliedTests(StateTests):
             lambda: settings.save_applied(self.root, "p", self.record),
             lambda: settings.save_applied(self.root, "p", None),
         ):
-            with self.assertRaisesRegex(files.Issue, "symbolic link.*applied-"):
+            # Removing the record would not help if the link is the folder.
+            with self.assertRaisesRegex(files.Issue, r"symbolic link.*applied-\w+\.json\.$"):
                 use()
         self.assertTrue(self.file.is_symlink())
         self.assertEqual(json.loads(target.read_text(encoding="utf-8")), self.record)
