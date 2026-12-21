@@ -8,6 +8,7 @@ import os
 import subprocess
 import unittest
 from contextlib import ExitStack, redirect_stdout
+from typing import Any
 from unittest.mock import patch
 
 from tests.helpers import SYMLINKS, temp_env, written
@@ -59,6 +60,9 @@ class Case(unittest.TestCase):
         values = {**vars(self.args), "apply": False, "align_idle": False, **options}
         self.assertEqual(core.setup(argparse.Namespace(**values)), 0)
         return [line.strip() for line in self.output.getvalue().splitlines()]
+
+    def record(self) -> Any:
+        return settings.load_applied(core.ROOT, "p")
 
 
 class RecoveryTests(Case):
@@ -591,6 +595,7 @@ class RecoveryTests(Case):
             "oldSession": None,
             "targetSession": None,
             "managed": None,
+            "applied": "settings",
         }
         self.assertEqual(set(record), set(invalid))
         cases = {f"missing {k}": {n: v for n, v in record.items() if n != k} for k in invalid}
@@ -809,6 +814,153 @@ class OverrideTests(Case):
         self.assertEqual(len(list(core.ROOT.glob("backups/*"))), backups)
 
 
+
+class AppliedRecordTests(Case):
+    """An apply records the settings now in force, once the project is known to hold them."""
+
+    def test_the_record_holds_the_settings_and_the_exact_models(self):
+        self.args.change = Edit(only="opus")
+        self.assertEqual(core.setup(self.args), 0)
+        roles = {"orchestrator": "xhigh", "worker": "max", "reviewer": "max"}
+        targets = {
+            name: {
+                "agent": "claude-code", "model": "claude-opus-5-5", "effort": effort,
+                "approval": "keep" if name == "reviewer" else "bypass-permissions",
+            }
+            for name, effort in roles.items()
+        }
+        self.assertEqual(self.record(), {
+            "version": 1,
+            "project": "p",
+            "rootHash": core.digest(self.original["path"]),
+            "policy": "1.1",
+            "settings": settings.as_dict(settings.resolve(settings.load(core.ROOT), "p")),
+            "targets": targets,
+            "choices": {
+                tier: [["claude-code", "claude-opus-5-5", ["max"]]] for tier in core.FAMILIES
+            },
+        })
+
+    def test_an_apply_without_changes_repairs_the_record_only_when_needed(self):
+        self.assertEqual(core.setup(self.args), 0)
+        first = self.record()
+        backups = len(list(core.ROOT.glob("backups/*")))
+        with patch.object(settings, "save_applied") as save:
+            self.assertEqual(core.setup(self.args), 0)
+        save.assert_not_called()
+        settings.save_applied(core.ROOT, "p", None)
+        self.args.apply = False
+        core.setup(self.args)
+        self.assertIsNone(self.record())
+        self.args.apply = True
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.record(), first)
+        # A new Sonnet changes what workers may use, though not the project's own settings.
+        models = catalog()
+        models["sonnet"] = models["claude-sonnet-5-6"] = {**models["sonnet"], "id": "claude-sonnet-5-6"}
+        with patch.object(self.h, "catalog", return_value=(models, [])):
+            self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.record()["choices"]["standard"][1][1], "claude-sonnet-5-6")
+        self.assertEqual(len(list(core.ROOT.glob("backups/*"))), backups)
+
+    def test_settings_saved_without_the_chat_are_recorded(self):
+        def busy(*args):
+            raise core.ChatBusy("Chat is busy.")
+
+        for name, chat in (
+            ("busy from the start", {"status": "working"}),
+            ("busy when switched", {"cli": busy}),
+            ("switch pending", {"cli": lambda *args: None}),
+        ):
+            with self.subTest(name):
+                self.h.p = copy.deepcopy(self.original)
+                self.h.live["status"] = chat.get("status", "idle")
+                settings.save_applied(core.ROOT, "p", None)
+                with patch.object(self.h, "cli", side_effect=chat.get("cli")):
+                    self.assertEqual(core.setup(self.args), 1)
+                self.assertEqual(self.h.p["config"], self.desired)
+                self.assertEqual(self.record()["targets"]["worker"]["model"], "gpt-6.3-astra")
+        # With that switch still pending, an apply that leaves the chat alone is recorded too.
+        self.args.align_idle = False
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        self.assertEqual(core.setup(self.args), 1)
+        self.assertIn("record is unresolved", self.output.getvalue())
+        self.assertEqual(self.record()["targets"]["worker"]["effort"], "high")
+
+    def test_settings_that_were_not_saved_are_not_recorded(self):
+        def edit(*args):
+            Fixture.cli(self.h, *args)
+            self.h.p["config"]["autoInjectCI"] = True
+
+        call = self.h.call
+
+        def fail(action, **kw):
+            if action == "project.configure":
+                raise core.Issue("CONFIG_CONFLICT")
+            return call(action, **kw)
+
+        for name, options in (
+            ("the write failed", {"attribute": "call", "side_effect": fail}),
+            ("the final check failed", {"attribute": "cli", "side_effect": edit}),
+        ):
+            with (
+                self.subTest(name),
+                patch.object(self.h, **options),
+                self.assertRaises(core.Issue),
+            ):
+                core.setup(self.args)
+            self.assertIsNone(self.record())
+        # The saved alias stays, so the chat switches first and the settings wait for it.
+        self.h.p = copy.deepcopy(self.original)
+        self.h.p["config"]["orchestrator"] = {"agent": "claude-code", "agentConfig": {"model": "opus"}}
+        self.h.live.update(model="claude-opus-5-4", effort="high")
+        for marker in core.ROOT.glob("pending-*.json"):
+            marker.unlink()
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        with (
+            patch.object(self.h, "catalog", return_value=(models, [])),
+            patch.object(self.h, "cli"),
+        ):
+            self.assertEqual(core.setup(self.args), 1)
+        self.assertIn("settings not saved", self.output.getvalue())
+        self.assertIsNone(self.record())
+
+    def test_a_damaged_record_stops_setup_before_any_write(self):
+        core.ROOT.mkdir()
+        file = settings.applied_file(core.ROOT, "p")
+        for content in ("{", '{"version": 1, "project": "other"}'):
+            file.write_text(content)
+            with self.subTest(content), self.assertRaisesRegex(core.Issue, "applied-"):
+                core.setup(self.args)
+            self.assertEqual(file.read_text(), content)
+        self.assert_original()
+        self.assertEqual(written(core.ROOT), [file.name])
+
+    def test_a_restore_puts_back_the_record_its_backup_holds(self):
+        self.assertEqual(core.setup(self.args), 0)
+        first, backup = self.record(), self.backup()
+        self.assertIsNone(json.loads(backup.read_text())["applied"])
+        self.configure(Edit(roles={"worker": {"effort": "high"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertNotEqual(self.record(), first)
+        newest = max(core.ROOT.glob("backups/*.json"), key=lambda path: path.name)
+        self.assertEqual(json.loads(newest.read_text())["applied"], first)
+        self.assertEqual(self.restore(newest), 0)
+        self.assertEqual(self.record(), first)
+        self.assertEqual(self.restore(backup), 0)
+        self.assertIsNone(self.record())
+
+    def test_a_restore_without_changes_still_puts_the_record_back(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.h.p = copy.deepcopy(self.original)
+        self.h.live.update(model=self.selection[1], effort=self.selection[2])
+        self.assertIsNotNone(self.record())
+        self.assertEqual(self.restore(align=False), 0)
+        self.assertIn("no settings changes", self.output.getvalue())
+        self.assertIsNone(self.record())
+
+
 class BackupTests(Case):
     """Restoring backups made by this version, and those made by 1.0 for its six fields."""
 
@@ -899,6 +1051,16 @@ class BackupTests(Case):
             self.restore(source, align=False)
         self.assertEqual(self.h.p["config"]["agentRules"], "newer")
 
+    def test_restoring_a_1_0_backup_removes_the_newer_record(self):
+        source = self.set_up_by_1_0()
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertIsNotNone(self.record())
+        self.assertEqual(self.restore(self.newest()), 0)
+        self.assertIsNone(self.record())
+        settings.save_applied(core.ROOT, "p", {"version": 1, "project": "p"})
+        self.assertEqual(self.restore(source, align=False), 0)
+        self.assertIsNone(self.record())
+
     def test_a_switch_left_pending_by_1_0_still_proves_its_sync(self):
         old = list(self.selection)
         goal = ["claude-code", "opus", "max"]
@@ -928,12 +1090,17 @@ class BackupTests(Case):
         source = self.newest()
         record = json.loads(source.read_text())
         before = record["before"]
+        six = {key: value for key, value in before.items() if key != "reviewers"}
         cases = {
             "managed is not a list": dict(record, managed="worker"),
             "managed has an unknown field": dict(record, managed=[*record["managed"], "env"]),
             "managed holds an object": dict(record, managed=[{}]),
             "a saved field is not managed": dict(record, managed=list(self.SIX)),
-            "no list, yet a reviewer": {k: v for k, v in record.items() if k != "managed"},
+            "no list, yet a reviewer": {k: v for k, v in record.items() if k not in ("managed", "applied")},
+            "a list, yet no record": {k: v for k, v in record.items() if k != "applied"},
+            "a record, yet no list": {k: v for k, v in record.items() if k != "managed"} | {"before": six},
+            "a record of another project": dict(record, applied={"version": 1, "project": "q"}),
+            "a record that is not one": dict(record, applied=[]),
             "reviewers is not a list": dict(record, before={**before, "reviewers": {"harness": "codex"}}),
             "a reviewer is not an object": dict(record, before={**before, "reviewers": ["codex"]}),
             "a reviewer without a name": dict(record, before={**before, "reviewers": [{"harness": 1}]}),

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import settings
@@ -972,6 +972,19 @@ def changes(old, new):
     return result
 
 
+def applied_record(p, s, models):
+    """The settings an apply puts in force, with the exact models they stood for at the time."""
+    return {
+        "version": 1,
+        "project": p["id"],
+        "rootHash": digest(p.get("path")),
+        "policy": POLICY_VERSION,
+        "settings": settings.as_dict(s),
+        "targets": {name: asdict(role) for name, role in targets(models, s).items()},
+        "choices": {tier: [list(x) for x in routes(models, tier, s)] for tier in FAMILIES},
+    }
+
+
 def override_lines(previous, config, pid):
     """What setup's options change in the project's own settings."""
     if config == previous:
@@ -1077,7 +1090,7 @@ def backup_dirs():
             yield directory
 
 
-def snapshot(p, new, old_session, desired, keys=MANAGED):
+def snapshot(p, new, old_session, desired, keys=MANAGED, applied=None):
     directory = ROOT / "backups"
     if ROOT.is_symlink() or directory.is_symlink():
         raise Issue("Refusing to write a backup through a symlink.")
@@ -1094,6 +1107,7 @@ def snapshot(p, new, old_session, desired, keys=MANAGED):
         "originalHash": digest(p["config"]),
         "oldSession": old_session,
         "targetSession": desired,
+        "applied": applied,
     }
     write_private(file, record)
     print_line("  backup", file)
@@ -1474,9 +1488,13 @@ def valid_backup(record: dict):
         )
         or "oldSession" not in record
         or "targetSession" not in record
+        or ("managed" in record) != ("applied" in record)
     ):
         return False
 
+    applied = record.get("applied")
+    if applied is not None and not settings.valid_applied(applied, record["project"]):
+        return False
     before, keys = record.get("before"), backup_keys(record)
     if not isinstance(before, dict) or not isinstance(keys, (list, tuple)):
         return False
@@ -1565,7 +1583,8 @@ def restore_plan(p, live, args, pending_sync=None):
         raise Issue("Managed fields changed since backup. Review the differences manually.")
     new = {k: v for k, v in old.items() if k not in keys}
     new.update(before)
-    return new, target, same_chat and args.align_idle, keys
+    # 1.0 kept no record of what it applied, so none was in force when it made this backup.
+    return new, target, same_chat and args.align_idle, keys, record.get("applied")
 
 
 def setup(args):
@@ -1621,11 +1640,12 @@ def run_setup(args):
     before = None
     touches_chat = args.align_idle
     previous = config = {}  # The settings file as read, and as this apply would leave it.
-    s = None
+    s = applied = None
     keys = MANAGED
+    held = settings.load_applied(ROOT, pid)
     if args.action == "restore":
         mode = "restore"
-        new, target, touches_chat, keys = restore_plan(p, live, args, pending_sync)
+        new, target, touches_chat, keys, applied = restore_plan(p, live, args, pending_sync)
     else:
         previous = settings.load(ROOT)
         change = getattr(args, "change", None)
@@ -1636,6 +1656,7 @@ def run_setup(args):
         for msg in warnings + reasons:
             print_line("  note:", msg)
         new = proposed(p, models, mode, s)
+        applied = applied_record(p, s, models)
         if live and args.align_idle:
             goal = selection(targets(models, s)["orchestrator"])
             goal = match_alias(models, s, goal, identity(live)[:2])
@@ -1646,6 +1667,11 @@ def run_setup(args):
         if config != previous:
             settings.save(ROOT, config, previous)
             print_line("  override saved in", ROOT / settings.CONFIG)
+
+    def save_record():
+        """Call this only when the project's settings are known to be the new ones."""
+        if applied != held:
+            settings.save_applied(ROOT, pid, applied)
 
     print_line(pid, mode, "APPLY" if args.apply else "DRY RUN")
     if waiting:
@@ -1698,6 +1724,7 @@ def run_setup(args):
             save_override()
             if marker and pending and not waiting:
                 remove_pending(marker, pending)
+            save_record()
         print_line("  no settings changes" if config == previous else "  no changes to the project")
         return int(deferred or (args.apply and waiting))
     if old != new:
@@ -1706,7 +1733,7 @@ def run_setup(args):
         return int(deferred)
     if h.project(pid)["config"] != old:
         raise Issue("Project changed during preview. Recheck.")
-    snapshot(p, new, before, target, keys)
+    snapshot(p, new, before, target, keys, held)
     # Verify settings first unless the switch could overwrite a different
     # intended default (e.g. restoring a project that had no saved model).
     switch_first = target and saved(new, "orchestrator")[:2] != target[:2]
@@ -1732,6 +1759,8 @@ def run_setup(args):
                 print_line("  settings unchanged. Idle chat deferred (busy).")
             else:
                 print_line("  settings saved and verified. Idle chat deferred (busy).")
+            if not switch_first:
+                save_record()
             return 1
         pending = record
         if not visible:
@@ -1740,6 +1769,8 @@ def run_setup(args):
             elif old != new:
                 print_line("  settings saved and verified.")
             print_line(" ", pending_message(pid))
+            if not switch_first:
+                save_record()
             return 1
         if switch_first:
             p = h.project(pid)
@@ -1750,8 +1781,10 @@ def run_setup(args):
         raise Issue("Final settings check failed.")
     if waiting:
         print_line("  Project settings saved and checked. The pending switch record is unresolved.")
+        save_record()
         return 1
     if marker and pending:
         remove_pending(marker, pending)
     print_line("  verified complete project config")
+    save_record()
     return int(deferred)

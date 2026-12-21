@@ -279,7 +279,7 @@ class Tests(unittest.TestCase):
             self.h.p["config"] = old
             source = next(op.LEGACY_ROOT.glob("backups/*"))
             record = json.loads(source.read_text(encoding="utf-8"))
-            del record["managed"]  # Releases before 1.1 did not list their fields.
+            del record["managed"], record["applied"]  # Releases before 1.1 wrote neither.
             source.write_text(json.dumps(record), encoding="utf-8")
             content = source.read_bytes()
             self.assertEqual(backups("p").items[0].value, ("p", str(source)))
