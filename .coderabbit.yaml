@@ -27,6 +27,34 @@ reviews:
       placement: walkthrough
     chat:
       allow_non_org_members: false
+    metadata:
+      labels:
+        mode: apply
+        instructions:
+          - label: policy
+            instructions: Changes to routing tiers, model detection or managed instruction rules (parse_model, routes, baseline, detect, merged, policy, worker_policy and the review policy in orchalyst/core.py, and .coderabbit/instructions/policy.md).
+          - label: apply
+            instructions: Changes to setup or restore writes, chat switching, locks, pending records or backups (write_config, snapshot, switch_record, take_lock, the pending functions, restore_plan, setup and run_setup in orchalyst/core.py).
+          - label: hosts
+            instructions: Changes to host access through ao, WSL or ssh, or to inventory (Host, path_entries, find_program, local_ao, windows_program, inventory and its helpers in orchalyst/core.py, and orchalyst.cmd).
+          - label: cli
+            instructions: Changes to commands, arguments or exit codes (orchalyst/cli.py, orchalyst/__main__.py).
+          - label: ui
+            instructions: Changes to the terminal app (orchalyst/app/, orchalyst/text.py, scripts/capture_app.py).
+          - label: release
+            instructions: Changes to the installer, the release build or the release workflow (install.sh, scripts/build_release.py, .github/workflows/release.yml, .coderabbit/instructions/releases.md, and orchalyst/__init__.py, whose __version__ the build and CI read).
+          - label: docs
+            instructions: Changes to Markdown documentation or assets (README.md, ARCHITECTURE.md, DEV.md, CONTRIBUTING.md, CODING_GUIDELINES.md, SECURITY.md, CHANGELOG.md, LICENSE, .github/assets/).
+          - label: tests
+            instructions: Changes under tests/, including tests/fixtures/.
+          - label: infra
+            instructions: Changes to .github/ except .github/assets/ (workflows, issue templates, CODEOWNERS, the pull request template), .coderabbit.yaml, renovate.json, pyrightconfig.json, .gitattributes or .gitignore.
+          - label: dependencies
+            instructions: Changes that only update a pinned action version (renovate.json, .github/workflows/) or re-vendor packages (scripts/vendor.py, orchalyst/vendor/).
+          - label: security
+            instructions: Changes that affect a guarantee in SECURITY.md or ARCHITECTURE.md, or a trust boundary in CODING_GUIDELINES.md.
+          - label: breaking-change
+            instructions: Changes that alter a command, an exit code, the backup or pending-record format, or a role default in a way existing users notice.
 fun:
   tone_instructions: >-
     Use concise technical US English. Focus on observed behavior and recovery.
