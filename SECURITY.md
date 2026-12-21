@@ -24,7 +24,7 @@ Report it privately through GitHub's private vulnerability reporting: open the r
 
 Say what an attacker controls (a project's instructions or files, a daemon response, a backup file, an SSH alias or host, a release asset) and what they gain (a write without `--apply`, a write on another host, a lost or overwritten setting, a leaked backup or instruction, a forced chat change). Include the smallest synthetic reproduction and the orchalyst, Orchestrator, Python and OS versions. Never include real instructions, backups, session data or hostnames; if a secret was exposed, rotate it first.
 
-Only the latest release receives security fixes.
+Only the latest release receives security fixes. A fix ships in a new release rather than as a patch to an earlier one, so check that the problem still occurs on the latest release before you report it, and [update](README.md#updating-and-uninstalling) to receive the fix.
 
 ## Threat model
 

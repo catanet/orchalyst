@@ -8,7 +8,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import stat
 import subprocess
 import sys
@@ -101,19 +100,35 @@ def run(args, data=None, timeout=18, what="command"):
     return p.stdout.decode("utf-8-sig", "replace").replace("\x00", "").strip()
 
 
-def local_ao():
-    # Windows executable search can implicitly prepend the working directory.
-    # Check each location explicitly and pass an absolute path to the child.
-    directories = [Path.home() / ".local/bin"]
-    if WIN:
-        directories.append(
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-            / "agent-orchestrator/resources/daemon"
-        )
-    directories.extend(Path(entry) for entry in os.get_exec_path() if entry)
-    names = ("ao.exe", "ao") if WIN else ("ao",)
+def path_entries():
+    """PATH folders in order. On Windows, as in cmd, a quoted entry may hold the separator."""
+    text = os.environ.get("PATH")
+    if not WIN or text is None:
+        return os.get_exec_path()
+    entries, current, quoted = [], "", False
+    for char in text:
+        if char == '"':
+            quoted = not quoted
+        elif char == os.pathsep and not quoted:
+            entries.append(current)
+            current = ""
+        else:
+            current += char
+    entries.append(current)
+    if quoted:  # An unmatched quote hides no later entry.
+        entries = text.replace('"', "").split(os.pathsep)
+    # Extended-length and device paths are not supported, as in the launcher.
+    return [entry for entry in entries if entry.replace("/", "\\")[:4] not in ("\\\\?\\", "\\\\.\\")]
+
+
+def find_program(names, directories=()):
+    """Return the first match in directories, then PATH, as an absolute path, or None.
+
+    Windows process creation searches the working directory before PATH, so check each
+    location explicitly, skip the working directory and pass the absolute path to the child.
+    """
     cwd = Path.cwd().resolve()
-    for directory in directories:
+    for directory in [*directories, *(Path(entry) for entry in path_entries() if entry)]:
         if not directory.is_absolute():
             continue
         try:
@@ -126,7 +141,27 @@ def local_ao():
                         return str(path)
         except (OSError, RuntimeError):
             continue
-    raise Issue("Orchestrator CLI not found")
+    return None
+
+
+def local_ao():
+    directories = [Path.home() / ".local/bin"]
+    if WIN:
+        directories.append(
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            / "agent-orchestrator/resources/daemon"
+        )
+    found = find_program(("ao.exe", "ao") if WIN else ("ao",), directories)
+    if found is None:
+        raise Issue("Orchestrator CLI not found")
+    return found
+
+
+def windows_program(name, label):
+    found = find_program((name,))
+    if found is None:
+        raise Issue(label + " not found")
+    return found
 
 
 class Host:
@@ -136,7 +171,7 @@ class Host:
         self.ssh = ssh
         self.prefix = []
         if wsl:
-            self.prefix = ["wsl.exe", "-d", wsl, "--exec"]
+            self.prefix = [windows_program("wsl.exe", "WSL"), "-d", wsl, "--exec"]
             home = run(self.prefix + ["sh", "-c", "echo ~"], what="WSL user home")
             if not re.fullmatch(r"/[A-Za-z0-9._/-]+", home):
                 raise Issue("Cannot locate WSL user home")
@@ -145,7 +180,7 @@ class Host:
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", ssh):
                 raise Issue("Use a host alias from your SSH configuration")
             self.prefix = [
-                "ssh",
+                windows_program("ssh.exe", "SSH client") if WIN else "ssh",
                 "-T",
                 "-o",
                 "BatchMode=yes",
@@ -701,9 +736,10 @@ def inventory_rows(args, *, require_host=False):
 
     visit("windows" if WIN else "local")
     seen = set()
-    if WIN and shutil.which("wsl.exe") and not args.local:
+    wsl = find_program(("wsl.exe",)) if WIN and not args.local else None
+    if wsl:
         try:
-            running = run(["wsl.exe", "--list", "--running", "--quiet"]).splitlines()
+            running = run([wsl, "--list", "--running", "--quiet"]).splitlines()
             for distro in running:
                 distro = distro.strip()
                 if not distro or distro.lower().startswith("docker-desktop"):

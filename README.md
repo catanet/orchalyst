@@ -96,7 +96,7 @@ flowchart LR
 
 ## Install
 
-orchalyst is built for Linux, WSL and Windows. CI runs on Ubuntu. Selected tests also passed locally on WSL 2 with Python 3.12.3, and tests simulate Windows CLI lookup, WSL discovery and SSH arguments. CI has no dedicated WSL, native Windows, live SSH or macOS job. It needs Python 3.10 or newer, and Orchestrator's CLI (`ao`) available to the user who runs it. orchalyst looks for `ao` in `~/.local/bin`, then on Windows in Orchestrator's install folder, then in the absolute folders on `PATH`, skipping any folder that resolves to the current one.
+orchalyst is built for Linux, WSL and Windows. CI runs on Ubuntu and on Windows with Python 3.10 and 3.15. Selected tests also passed locally on WSL 2 with Python 3.12.3, and tests simulate WSL discovery and SSH arguments. CI has no dedicated WSL, live SSH or macOS job. It needs Python 3.10 or newer, and Orchestrator's CLI (`ao`) available to the user who runs it. orchalyst looks for `ao` in `~/.local/bin`, then on Windows in Orchestrator's install folder, then in the absolute folders on `PATH`, skipping any folder that resolves to the current one. On Windows it finds `ssh.exe` and `wsl.exe` on `PATH` the same way.
 
 **From a terminal.** On Linux or WSL, including a server you reach over SSH, sign in as the user who runs Orchestrator. The installer checks Python, puts the program in `~/.orchalyst` and links `~/.local/bin/orchalyst`:
 
@@ -108,7 +108,7 @@ It needs a POSIX shell and a writable home folder, and no sudo, Git checkout or 
 
 To read it first, download `install.sh` and `install.sh.sha256` from the [latest release](https://github.com/catanet/orchalyst/releases/latest), check it with `sha256sum -c install.sh.sha256`, then run `sh install.sh`. For a specific version, replace `latest/download` with `download/v1.0.0` in the URL. To try an unreleased checkout, build the installer yourself as [DEV.md](DEV.md#test-a-release-locally) describes.
 
-**On Windows.** There is no installer. Download `orchalyst.cmd` and `orchalyst.pyz` from the same release into `%USERPROFILE%\.local\bin` and add that folder to `PATH`; the managed instructions fall back to that location when `PATH` is incomplete. The launcher uses `orchalyst.pyz` from its own folder, or else `%USERPROFILE%\.orchalyst\orchalyst.pyz`. It runs the first interpreter it finds on `PATH`, in this order: `py -3`, `python3.15` down to `python3.10`, `python`, then `python3`; it does not try another if that one fails. `python orchalyst.pyz` works too.
+**On Windows.** There is no installer. Download `orchalyst.cmd` and `orchalyst.pyz` from the same release into `%USERPROFILE%\.local\bin` and add that folder to `PATH`; the managed instructions fall back to that location when `PATH` is incomplete. The launcher uses `orchalyst.pyz` from its own folder, or else `%USERPROFILE%\.orchalyst\orchalyst.pyz`. It visits the absolute folders on `PATH` in order and, in each, tries `py -3`, then `python3.15` down to `python3.10`, `python` and `python3`, and runs the first that reports Python 3.10 or newer. A quoted entry is one folder even when it contains a semicolon; if `PATH` has an unmatched quote, every semicolon separates entries. Extended-length (`\\?\`) and device (`\\.\`) entries are skipped. This skips Microsoft Store aliases, older versions and empty files; if none qualifies, it prints where to get Python. `cmd` cannot time out these checks, so a program with one of those names that never exits stalls the launcher. `python orchalyst.pyz` works too.
 
 > [!TIP]
 > The installer changes no project. To enroll one, follow [First steps](#first-steps) on the host that owns it.
@@ -166,7 +166,7 @@ Outside a relay project, the coordinator instructions ask it to split substantia
 
 ## Private reviews
 
-Orchestrator's built-in reviewer can post on the PR. Setup turns off both native review triggers in the project settings (`autoReview` and `workersRequestReview`, which the app labels **Auto review PRs** and **Workers request a built-in review**). Outside a relay project, the managed instructions ask the coordinator to give a review to an independent worker for read-only inspection; a relay coordinator launches no review and passes private verdicts on through its parent. Every worker's instructions ask it to report the reviewed head, the verdict, the findings and the limits privately to its coordinator.
+Orchestrator's built-in reviewer can post on the PR. Setup turns off both native review triggers in the project settings (`autoReview` and `workersRequestReview`, which Orchestrator's project settings label **Auto review PRs** and **Workers request a built-in review**). Outside a relay project, the managed instructions ask the coordinator to give a review to an independent worker for read-only inspection; a relay coordinator launches no review and passes private verdicts on through its parent. Every worker's instructions ask it to report the reviewed head, the verdict, the findings and the limits privately to its coordinator.
 
 `check` reads native reviews only for running workers with a PR attached, and by default skips a worker whose PRs are all merged or closed. For each included worker and PR, orchalyst flags a queued, pending, launching, running or canceling status on either the review entry or its latest run. With `--reviews` it also shows nonpending latest runs, such as a completed or failed one; an earlier run behind a pending one is not shown, and the same PR can appear under more than one worker. `inventory` reads reviews only with `--reviews`, and a worker check (`--worker`) never does, so run `check PROJECT --reviews` on its own.
 
@@ -206,12 +206,12 @@ From a shell, run `orchalyst <command>`. With no arguments, orchalyst opens the 
 
 Only `check` and `inventory` accept `--json`, which prints their results as JSON. Usage and handled runtime errors with that flag print an object on standard output with `error` set to `usage_error` or `runtime_error` and a string `message`. `orchalyst --help` lists the commands, each accepts `--help`, and `orchalyst --version` prints the application version. Options must be spelled out in full; abbreviations are refused.
 
-Normal command codes are `0`, `1`, `2` and `3`, and an interruption can return `130`. The app returns `0` when you quit. The Windows launcher itself returns `2` with a text diagnostic if it cannot find Python or the archive.
+Normal command codes are `0`, `1`, `2` and `3`, and an interruption can return `130`. The app returns `0` when you quit. The Windows launcher itself returns `2` with a text diagnostic if it cannot find Python 3.10 or newer, or the archive.
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | A clean check, a completed preview without deferral, or a completed operation, including a no-op. |
-| `1` | Flags or incomplete coverage, a deferred chat even during preview, or an incomplete apply. Alignment can be deferred for a busy or unavailable chat, a required agent change or an incomplete target. Check the output before retrying: settings may already be saved, withheld or unchanged. |
+| `1` | Flags or incomplete coverage, a deferred chat even during preview, or an incomplete apply, including one that waits on a pending chat switch. Alignment can be deferred for a busy or unavailable chat, a required agent change or an incomplete target. Check the output before retrying: settings may already be saved, withheld or unchanged. |
 | `2` | Invalid usage. |
 | `3` | A runtime failure, possibly after a backup, a switch or a submitted save. Also another apply for the same project in progress, refused before anything changes. |
 | `130` | Interruption. |
@@ -253,7 +253,7 @@ The CLI-only command `orchalyst clear-pending PROJECT` previews archiving the cu
 
 ## Known limits
 
-- CI runs on Ubuntu and has no dedicated WSL, native Windows, live SSH or macOS job. Selected tests passed locally on WSL 2 with Python 3.12.3, and tests simulate Windows CLI lookup, WSL discovery and SSH arguments. Native Windows runs the same program through `orchalyst.cmd`, without an installer.
+- CI runs on Ubuntu and on Windows, and has no dedicated WSL, live SSH or macOS job. On Windows it skips the installer tests, which need Linux, and the tests that need POSIX permissions. Selected tests passed locally on WSL 2 with Python 3.12.3, and tests simulate WSL discovery and SSH arguments. Native Windows runs the same program through `orchalyst.cmd`, without an installer.
 - Profile detection looks for specific phrases in a project's instructions and can miss a convention. Check the profile in each preview.
 - Automatic routing knows six model families. A family outside them needs a new release; only a `specialist` check accepts any model ID.
 - The preview and the confirmation show a summary. The summary shows changed role selections, changed instruction fields without their text, and changed review triggers. It omits other nested role settings. Confirmation skips notes before the operation heading and keeps later pending-switch notes, so review the preview notes before continuing.

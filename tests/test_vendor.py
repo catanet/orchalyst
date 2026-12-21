@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -9,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests import allow_program
+from tests.helpers import child_env
 from scripts import vendor
 
 
@@ -20,7 +20,9 @@ class VendorRefreshTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        # refresh() resolves its own path, and on Windows that expands an 8.3 short
+        # name such as RUNNER~1 in TEMP, so compare against the resolved form.
+        root = Path(temp.name).resolve()
         self.dest = root / "orchalyst/vendor"
         self.dest.mkdir(parents=True)
         self.previous = self.dest.with_name(".vendor-previous")
@@ -148,7 +150,7 @@ class VendoredDependenciesTests(unittest.TestCase):
                     *(entry["module"] for entry in self.manifest),
                 ],
                 cwd=home,
-                env={"HOME": home, "PATH": os.defpath, "LANG": "C.UTF-8"},
+                env=child_env(home, LANG="C.UTF-8"),
                 capture_output=True,
                 check=True,
                 timeout=10,

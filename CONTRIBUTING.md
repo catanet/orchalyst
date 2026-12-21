@@ -20,7 +20,7 @@ Thank you for helping. orchalyst reads private project settings and can change h
 
 ## Ways to help
 
-- **Platform checks.** CI runs on Ubuntu. Selected tests also passed locally on WSL 2 with Python 3.12.3, and tests simulate Windows CLI lookup, WSL discovery and SSH arguments, but CI has no dedicated WSL, native Windows, live SSH or macOS job. Running the commands on those platforms and reporting with the **Platform check** form helps most right now.
+- **Platform checks.** CI runs on Ubuntu and on Windows. Selected tests also passed locally on WSL 2 with Python 3.12.3, and tests simulate WSL discovery and SSH arguments, but CI has no dedicated WSL, live SSH or macOS job. Running the commands on those platforms and reporting with the **Platform check** form helps most right now.
 - **Bug reports.** See below.
 - **Fixes and features.** For anything beyond a small fix, open an issue first and describe the problem before the solution. A change to project writes, model routing, review delivery or the install path needs agreement on the design before code, including what users will see and how they recover if it fails.
 - **Documentation** corrections are welcome, through the **Documentation** form or a pull request.
@@ -58,6 +58,6 @@ Open it against `main` and fill in the [template](.github/pull_request_template.
 
 Contributions are licensed under the project's MIT terms, and opening a pull request confirms you have the right to contribute it.
 
-Be direct, specific and kind; critique code, not people. Harassment, personal attacks and publishing private information are removed and their authors blocked. Report conduct problems privately, through GitHub's reporting tools or a private report under the repository's **Security** tab.
+Be direct, specific and kind; critique code, not people. Harassment, personal attacks and publishing private information are removed and their authors blocked. Report conduct problems privately through GitHub, with its reporting tools or a private report from the repository's **Security** tab.
 
 <p><sub><a href="#top">Back to top</a></sub></p>

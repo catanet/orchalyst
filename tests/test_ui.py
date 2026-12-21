@@ -4,6 +4,7 @@ import asyncio
 import io
 import os
 import re
+import time
 import unittest
 from argparse import Namespace
 from threading import Event, current_thread
@@ -127,11 +128,13 @@ class KeyTests(unittest.TestCase):
                 app = Application[None](**kwargs, input=pipe, output=output)
 
                 async def expect(text):
-                    for _ in range(200):
-                        if text in rendered:
-                            return
+                    # Bound the wait by time: before Python 3.13 the Windows clock ticks every
+                    # 15.6 ms, so asyncio ends shorter sleeps at once.
+                    deadline = time.monotonic() + 2
+                    while text not in rendered:
+                        if time.monotonic() > deadline:
+                            self.fail(f"Expected {text!r} in terminal frame:\n{rendered}")
                         await asyncio.sleep(0.01)
-                    self.fail(f"Expected {text!r} in terminal frame:\n{rendered}")
 
                 def press(*keys):
                     app.key_processor.feed_multiple([KeyPress(key) for key in keys])

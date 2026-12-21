@@ -329,19 +329,47 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_ci_matrix_includes_every_supported_python(self):
         ci = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
-        [matrix] = re.findall(r"(?m)^        python: (\[.+\])$", ci)
-        self.assertEqual(json.loads(matrix), ["3.11", "3.12", "3.13", "3.14", "3.15"])
+        [linux, windows] = re.findall(r"(?m)^        python: (\[.+\])$", ci)
+        self.assertEqual(json.loads(linux), ["3.11", "3.12", "3.13", "3.14", "3.15"])
         self.assertIn("uv run --no-project --python 3.10", ci)
+        # Windows runs the floor, without UTF-8 mode, and the newest Python.
+        self.assertEqual(json.loads(windows), ["3.10", "3.15"])
+        # Without pip's launcher stub the fake-interpreter launcher tests would only skip.
+        windows_job = ci.split("\n  tests-windows:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertLess(
+            windows_job.index("assert distlib_launcher()"), windows_job.index("unittest discover")
+        )
+        self.assertRegex(ci, r"(?m)^  tests-windows:\n(?:    .*\n)*    runs-on: windows-latest\n")
         self.assertRegex(ci, r"(?m)^  ci:\n    name: ci\n")
         aggregate = ci.split("\n  ci:\n", 1)[1]
         [needs] = re.findall(r"(?m)^    needs: \[(.+)\]$", aggregate)
-        self.assertCountEqual(needs.split(", "), ["tests", "tests-floor", "pyright"])
+        self.assertCountEqual(needs.split(", "), ["tests", "tests-floor", "tests-windows", "pyright"])
+
+    def test_windows_ci_checks_every_native_exit_code(self):
+        ci = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
+        step = ci.split("      - name: Check the launcher and archive offline\n", 1)[1]
+        lines = [line.strip() for line in step.split("\n\n", 1)[0].splitlines()]
+        lines = lines[lines.index("run: |") + 1:]
+        # The helper must fail the step; a no-op version would make every check below pass.
+        self.assertEqual(lines[:3], [
+            "function Assert-Exit([string] $step) {",
+            'if ($LASTEXITCODE -ne 0) { throw "$step exited with $LASTEXITCODE" }',
+            "}",
+        ])
+        native = [i for i, line in enumerate(lines) if re.match(r"(?:\$\w+ = )?(?:python|\.\\dist\\)", line)]
+        self.assertEqual(len(native), 4)
+        for i in native:
+            with self.subTest(line=lines[i]):
+                self.assertRegex(lines[i + 1], r'^Assert-Exit "[^"]+"$')
+        self.assertNotIn("PSNativeCommandUseErrorActionPreference", step.split("\n\n", 1)[0])
 
     def test_ci_discovers_tests_from_the_repository_root(self):
         ci = WORKFLOW.with_name("ci.yml").read_text(encoding="utf-8")
         commands = re.findall(r"(?m)^        run: (.*python -m unittest discover[^\n]*)$", ci)
         discover = "python -m unittest discover -s tests -t ."
-        self.assertCountEqual(commands, [discover, "uv run --no-project --python 3.10 " + discover])
+        self.assertCountEqual(
+            commands, [discover, "uv run --no-project --python 3.10 " + discover, discover]
+        )
 
 
 class LauncherTests(unittest.TestCase):
@@ -350,8 +378,62 @@ class LauncherTests(unittest.TestCase):
         data = (ROOT / "orchalyst.cmd").read_bytes()
         lines = data.split(b"\r\n")
         self.assertEqual(lines[:2], [b"@echo off", b"setlocal DisableDelayedExpansion"])
-        self.assertNotIn(b"!", data)
+        # An inherited ERRORLEVEL variable would mask the exit code of the last line.
+        self.assertEqual(lines[3], b'set "ERRORLEVEL="')
+        # Delayed expansion reads PATH and ends before any entry is used, so ! appears only there.
+        start = lines.index(b"setlocal EnableDelayedExpansion")
+        end = lines.index(b'  if "!!"=="" endlocal')
+        self.assertEqual([i for i, line in enumerate(lines) if b"!" in line and not start <= i <= end], [])
         self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+
+    def test_launcher_never_expands_path_text_twice(self):
+        # CALL expands %NAME% again, so a PATH folder named py%NAME% would select another folder.
+        text = (ROOT / "orchalyst.cmd").read_text(encoding="ascii")
+        self.assertIsNone(re.search(r"(?im)^\s*(?:.*[\s(&|])?call\b", text))
+        # PATH text is read only through delayed expansion and reaches commands only through
+        # FOR variables, never through a percent-expanded variable.
+        self.assertEqual(re.findall(r"%(\w+)(?::[^%]*)?%", text), ["APP", "USERPROFILE", "APP", "CHECK", "CHECK", "PY", "PY_ARGS", "APP", "errorlevel"])
+        self.assertNotIn("%PATH", text.upper())
+
+    def test_launcher_path_parsing_rules(self):
+        lines = {line.strip() for line in (ROOT / "orchalyst.cmd").read_text(encoding="ascii").splitlines()}
+        rules = {
+            "a bar in PATH never splits an entry": 'set "P=!PATH:|=<!"',
+            "quotes start the walk": 'if not "!BARE!"=="!P!" (',
+            "the loop splits only at marked boundaries": 'for %%D in ("!DIRS:|=" "!") do if not defined PY (',
+            "no entry is a wildcard": 'set "DIRS=!DIRS:?=<!"',
+            "extended-length and device paths": (
+                'for /f "eol=| tokens=1 delims=\\/" %%E in ("%%~C") do if "%%~E"=="<" (set "ABS=") '
+                'else if "%%~E"=="." set "ABS="'
+            ),
+            "each entry starts unchecked": 'set "ABS="',
+            "a drive is letters": (
+                'for /f "eol=| delims=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" %%X in ("%%~A") '
+                'do set "ABS="'
+            ),
+            "quotes are tracked": 'if "!C!"=="!Q!" (',
+            "a quote toggles quoting": 'if defined INQ (set "INQ=") else set "INQ=1"',
+            "a quoted semicolon stays in its entry": 'if defined INQ (set "DIRS=!DIRS!;") else set "DIRS=!DIRS!|"',
+            "an unmatched quote hides no entry": 'if defined INQ set "DIRS=!BARE:;=|!"',
+            "a drive needs a slash after it": (
+                'for /f "eol=| tokens=1 delims=\\/" %%C in ("x%%~By") do if "%%~C"=="x" set "ABS=1"'
+            ),
+            "backslash UNC paths": 'if "%%~D"=="\\\\%%~C" set "ABS=1"',
+            "slash UNC paths": 'if "%%~D"=="//%%~C" set "ABS=1"',
+        }
+        for rule, line in rules.items():
+            with self.subTest(rule=rule):
+                self.assertIn(line, lines)
+        # FOR /F skips a line starting with its eol character, ; by default, as in "C:;tools".
+        checks = [
+            line for line in lines
+            if line.startswith("for /f") and any(part in line for part in ("%%~A", "%%~B", "%%~C", "%%~D"))
+        ]
+        self.assertEqual(len(checks), 5)
+        for line in checks:
+            with self.subTest(line=line):
+                self.assertIn('"eol=| ', line)
+
 
 class VersionDocsTests(unittest.TestCase):
     def test_changelog_has_a_section_for_the_version(self):
