@@ -235,7 +235,9 @@ def error_remedy(message):
         return "Install Orchestrator or add the directory containing ao to PATH."
     if ": not running (exit " in message:
         return "Start Orchestrator on this host, then retry."
-    if message in ("Backup file is unreadable or incomplete", "Choose a backup from this host."):
+    if message.startswith(
+        ("Backup file is unreadable or incomplete", "Choose a backup from this host.")
+    ):
         return "Choose a readable backup from Restore a backup on this host."
     return ""
 

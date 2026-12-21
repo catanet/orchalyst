@@ -101,6 +101,22 @@ class ScreenTests(unittest.TestCase):
                 (hint,) = (line for line, style in page.lines if style == "muted")
                 self.assertTrue(hint.startswith(remedy))
 
+    def test_a_backup_the_engine_refuses_shows_where_to_choose_another(self):
+        remedy = ("Choose a readable backup from Restore a backup on this host.", "muted")
+        with tempfile.TemporaryDirectory() as temp, patch.object(
+            core, "ROOT", Path(temp)
+        ), patch.object(core, "Host", return_value=Fixture()):
+            (core.ROOT / "backups").mkdir()
+            for name in ("backups/p-20261202T012345123456Z.json", "elsewhere.json"):
+                path = core.ROOT / name
+                path.write_text("{", encoding="utf-8")
+                entry = screens.Entry("Backup", "", "preview", ("p", str(path)))
+                with self.subTest(name=name):
+                    with self.assertRaises(core.Issue) as refused:
+                        screens.open_page(entry)
+                    page = screens.error_page(refused.exception, entry)
+                    self.assertEqual(page.lines, [(str(refused.exception), "warn"), remedy])
+
     def test_apply_failure_reports_written_backup(self):
         fixture = Fixture()
         with tempfile.TemporaryDirectory() as temp, patch.object(
