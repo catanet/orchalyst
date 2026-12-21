@@ -1,11 +1,12 @@
 """Preview, confirmation and recovery with synthetic policy data."""
 
+import io
 import json
 import os
 import tempfile
 import unittest
 from argparse import Namespace
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +14,7 @@ from unittest.mock import patch
 from tests.helpers import temp_env
 from tests.test_cli import NextTurn
 from tests.test_policy import Fixture, catalog
-from orchalyst import core, settings
+from orchalyst import cli, core, settings
 from orchalyst.app import screens
 from orchalyst.settings import Edit
 
@@ -360,6 +361,20 @@ class ModelPageTests(unittest.TestCase):
         self.assertEqual(self.tiers(lines), [
             "EVERY TASK", "No verified model available. Ask before delegating.",
         ])
+
+
+class HelpTests(unittest.TestCase):
+    def test_every_command_on_the_help_screen_exists(self):
+        commands = [text.split()[1] for text, style in screens.help_page().lines if style == "accent"]
+        self.assertIn("config", commands)
+        for command in commands:
+            with (
+                self.subTest(command=command),
+                redirect_stdout(io.StringIO()),
+                self.assertRaises(SystemExit) as done,
+            ):
+                cli.run([command, "--help"])
+            self.assertEqual(done.exception.code, 0)
 
 
 class HostLabelTests(unittest.TestCase):

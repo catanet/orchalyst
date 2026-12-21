@@ -443,6 +443,10 @@ def help_page():
             "orchalyst check PROJECT --reviews",
             "Inspect one project and its latest native PR runs.",
         ),
+        (
+            "orchalyst config",
+            "Show or change what each role runs. Add --project ID for one project.",
+        ),
         ("orchalyst setup PROJECT", "Preview enrollment. Add --apply to write."),
         ("orchalyst restore PROJECT BACKUP", "Preview a rollback. Use a backup from this host."),
         ("orchalyst --help", "List commands. Each accepts --help."),
