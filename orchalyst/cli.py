@@ -132,6 +132,12 @@ def run(args_in):
         s.add_argument(
             "--apply", action="store_true", help="Save the previewed changes and verify."
         )
+        if name == "setup":
+            s.description = (
+                "Set up one local project. Dry run by default. Settings options become this "
+                "project's own settings, and are saved only with --apply."
+            )
+            add_settings_options(s)
     clear = sub.add_parser(
         "clear-pending",
         help="Archive a stale switch record for the current chat. Dry run by default.",
@@ -165,6 +171,8 @@ def run(args_in):
                 "Supply both --worker and --tier. Only specialist requires --requested-model."
             )
         return check(args)
+    if args.action == "setup":
+        args.change = read_change(command, args)
     return setup(args)
 
 

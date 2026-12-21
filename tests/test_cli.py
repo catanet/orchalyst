@@ -347,7 +347,9 @@ class CliTests(CliCase):
             # An empty ID, such as an unset variable, must not mean all projects.
             *(("config", "--only", "opus", "--project", value) for value in ("", "bad/id")),
             ("config", "p"), ("config", "--worker"), ("config", "--effort", "high"),
+            ("setup", "p", "--effort", "high"), ("setup", "p", "--only", "opus", "--by-task"),
             ("config", "--worker", "--agent", "codex", "--model", "opus"),
+            ("setup", "p", "--only", "opus", "--worker", "--model", "astra"),
             ("inventory", "--local", "--ssh", "box"),
             *(("inventory", "--ssh", value) for value in ("", "=", "a=", "=a", " ", "a= ")),
         ):
@@ -433,7 +435,7 @@ class CliTests(CliCase):
             ("check", ("AO_PROJECT_ID", "Worker session", "tier", "specialist", "JSON")),
             ("inventory", ("current host", "SSH", "JSON", "review")),
             ("config", ("all projects", "save a change at once", "--worker --agent codex", "JSON")),
-            ("setup", ("Project ID", "idle", "Save")),
+            ("setup", ("Project ID", "idle", "Save", "--worker --agent codex")),
             ("restore", ("Project ID", "backup file", "idle", "Save")),
         ):
             with self.subTest(action=action):
@@ -1275,3 +1277,57 @@ class ConfigTests(CliCase):
         self.assertIn("  worker approval bypass-permissions -> default", out.splitlines())
         out, _ = self.invoke(0, "setup", "p")
         self.assertNotIn("bypass-permissions", out)
+
+    def test_setup_previews_then_saves_the_same_options(self):
+        options = ("--only", "opus", "--worker", "--effort", "high")
+        before = self.file.read_bytes()
+        out, _ = self.invoke(0, "setup", "p", *options)
+        self.assertIn("DRY RUN", out)
+        self.assertIn("claude-code/claude-opus-5-5/high", out)
+        self.assertEqual(self.file.read_bytes(), before)
+        self.assertFalse(core.ROOT.exists())
+        self.invoke(0, "setup", "p", *options, "--apply")
+        self.assertEqual(
+            self.stored(),
+            {
+                "version": 1,
+                "defaults": {},
+                "projects": {
+                    "p": {
+                        "worker": {"agent": "claude-code", "model": "opus", "effort": "high"},
+                        "mode": "only",
+                        "prefer": "",
+                    }
+                },
+            },
+        )
+        worker = json.loads(self.file.read_bytes())["projects"]["p"]["config"]["worker"]
+        self.assertEqual(worker["agent"], "claude-code")
+        self.assertEqual(worker["agentConfig"]["model"], "claude-opus-5-5")
+        self.assertEqual(worker["agentConfig"]["effort"], "high")
+
+    def test_only_config_and_setup_take_the_settings_options(self):
+        for command in (
+            ("check", "p"), ("inventory", "--local"), ("restore", "p", "backup"),
+            ("clear-pending", "p"),
+        ):
+            for options in (("--only", "opus"), ("--by-task",), ("--reset",), ("--reviewer",)):
+                with self.subTest(command=command[0], options=options):
+                    _, err = self.invoke(2, *command, *options)
+                    self.assertIn("unrecognized arguments: " + " ".join(options), err)
+        self.assertEqual(self.calls(), [])
+
+    def test_check_still_takes_a_worker_session(self):
+        self.state["sessions"].append(
+            {
+                "id": "p-2", "projectId": "p", "kind": "worker", "autoReviewEnabled": False,
+                "harness": "codex", "model": "gpt-6.2-sol", "effort": "medium",
+            }
+        )
+        self.save()
+        out, _ = self.invoke(1, "check", "p", "--worker", "p-2", "--tier", "standard")
+        self.assertNotIn("p-2", out)
+        out, _ = self.invoke(1, "check", "p", "--worker", "p-2", "--tier", "mechanical")
+        self.assertIn("p-2: codex/gpt-6.2-sol/medium does not match mechanical", out)
+        _, err = self.invoke(2, "check", "p", "--worker")
+        self.assertIn("argument --worker: expected one argument", err)
