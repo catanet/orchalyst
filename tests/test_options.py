@@ -130,6 +130,33 @@ class OptionTests(unittest.TestCase):
                     parse(text)
                 self.assertIn(reason, refused.exception.args[1])
 
+    def test_options_that_contradict_each_other(self):
+        unknown = "Cannot tell which agent runs mystery. Name it with --agent."
+        for text, reason in (
+            ("--worker --agent codex --model opus", "worker: codex does not run opus."),
+            ("--only opus --worker --agent codex", "worker: codex does not run opus."),
+            (
+                "--only opus --worker --model astra",
+                "--only opus and the worker model astra differ.",
+            ),
+            ("--reviewer --model mystery", unknown),
+            ("--only mystery", unknown),
+            (
+                "--orchestrator --agent codex --model 'two words'",
+                "orchestrator.model must be a family or an exact model ID.",
+            ),
+        ):
+            with self.subTest(text=text):
+                with self.assertRaises(cli.UsageError) as refused:
+                    parse(text)
+                self.assertEqual(refused.exception.args[1], reason)
+
+    def test_a_preferred_line_may_come_with_another_worker(self):
+        self.assertEqual(
+            parse("--prefer opus --worker --model astra"),
+            Edit(roles={"worker": {"model": "astra"}}, prefer="opus"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

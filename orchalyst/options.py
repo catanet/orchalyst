@@ -6,7 +6,8 @@ several roles.
 
 import argparse
 
-from .settings import ALL_ROLES, APPROVALS, EFFORTS, LINES, MAIN_FAMILY, Edit
+from .files import Issue
+from .settings import ALL_ROLES, APPROVALS, EFFORTS, LINES, MAIN_FAMILY, Edit, edit
 
 
 class Step(argparse.Action):
@@ -52,7 +53,11 @@ def add_settings_options(parser: argparse.ArgumentParser) -> None:
         "leaves the project's own mode alone.",
         choices=APPROVALS, type=lambda text: "bypass-permissions" if text == "bypass" else text,
     )
-    add("--reset", "Drop what was set for the role before it, or everything without one.", nargs=0)
+    add(
+        "--reset", "Drop what was set for the role before it, or everything without one. For the "
+        "worker, that includes --only and --prefer.",
+        nargs=0,
+    )
     add("--only", "Run every worker on this model.", metavar="MODEL", type=model_name)
     add(
         "--prefer", "Pick workers by task within one line: Opus, Sonnet and Haiku, or Astra, Sol "
@@ -94,10 +99,16 @@ def read_change(parser: argparse.ArgumentParser, args) -> Edit | None:
         if "reset" in fields and len(fields) > 1:
             parser.error(f"--reset cannot be combined with other fields for --{role}")
     mode = dict(modes)
-    return Edit(
+    change = Edit(
         roles={role: fields for role, fields in given.items() if "reset" not in fields},
         only=mode.get("only", ""),
         prefer=mode.get("prefer", ""),
         by_task="by-task" in mode,
         reset=tuple(role for role, fields in given.items() if "reset" in fields),
     )
+    try:
+        # With nothing saved, only the options themselves can be at fault.
+        edit({"version": 1, "defaults": {}, "projects": {}}, None, change)
+    except Issue as exc:
+        parser.error(str(exc).removeprefix("defaults."))
+    return change
