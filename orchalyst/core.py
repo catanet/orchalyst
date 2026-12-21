@@ -15,39 +15,19 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from .files import Issue, private_dir, write_private
+from .settings import AGENTS, FAMILIES, LEVELS, parse_model
 from .text import print_line
 
 POLICY_VERSION = "1.0"
 ROOT = Path.home() / ".orchalyst"
 LEGACY_ROOT = Path.home() / ".orch-policy"
 WIN = os.name == "nt"
-FAMILIES = {
-    "complex": ("astra", "opus"),
-    "standard": ("sol", "sonnet"),
-    "mechanical": ("terra", "haiku"),
-}
-AGENTS = {
-    "astra": "codex",
-    "sol": "codex",
-    "terra": "codex",
-    "opus": "claude-code",
-    "sonnet": "claude-code",
-    "haiku": "claude-code",
-}
-LEVELS = {
-    "complex": ("high", "xhigh", "max"),
-    "standard": ("low", "medium", "high"),
-    "mechanical": ("low", "minimal", "none"),
-}
 START = "<!-- orchalyst:begin -->"
 END = "<!-- orchalyst:end -->"
 LEGACY_START = "<!-- orch-policy:begin -->"
 LEGACY_END = "<!-- orch-policy:end -->"
 ROLES = ("orchestrator", "worker")
-
-
-class Issue(Exception):
-    pass
 
 
 class ChatBusy(Issue):
@@ -288,18 +268,6 @@ class Host:
         if missing:
             notes.append("Unverified families: " + ", ".join(missing))
         return models, notes
-
-
-def parse_model(mid):
-    if not isinstance(mid, str):
-        return None, ()
-    a = re.fullmatch(r"claude-(opus|sonnet|haiku)-(\d+(?:-\d+)*)", mid)
-    b = re.fullmatch(r"gpt-(\d+(?:\.\d+)*?)-(astra|sol|terra)", mid)
-    if a:
-        return a[1], tuple(map(int, a[2].split("-")))
-    if b:
-        return b[2], tuple(map(int, b[1].split(".")))
-    return None, ()
 
 
 def routes(models, tier):
@@ -936,27 +904,6 @@ def backup_dirs():
         directory = base / "backups"
         if not base.is_symlink() and not directory.is_symlink():
             yield directory
-
-
-def private_dir(path):
-    """Create a missing folder with exactly owner access. An existing folder is left as it is."""
-    try:
-        path.mkdir(mode=0o700, parents=True)
-    except FileExistsError:
-        return
-    if sys.platform != "win32":
-        # mkdir honors the umask, and a new folder without owner write access, such as one
-        # created under umask 0277, would block every later apply.
-        os.chmod(path, 0o700)
-
-
-def write_private(file, record):
-    with os.fdopen(
-        os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8"
-    ) as f:
-        json.dump(record, f, ensure_ascii=True, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
 
 
 def snapshot(p, new, old_session, desired):
