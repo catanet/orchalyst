@@ -47,10 +47,10 @@ npx --yes pyright@1.1.414                                    # the type check (n
 
 ## Trying a change safely
 
-A development build reads real Orchestrator projects, and with `--apply` it changes them. Keep it away from your real work:
+A development build reads real Orchestrator projects, changes them with `--apply`, and saves `config` changes to your real settings file. Keep it away from your real work:
 
 1. **Use an isolated Orchestrator.** Try a real setup or restore only on a project registered for testing, on a host whose Orchestrator holds nothing you need, such as a separate machine, VM or WSL distribution.
-2. **Keep one scratch home for the whole exercise.** Setup writes its backups under the home it runs with, and restore looks for them there, so create the home once and keep it until you have restored. Run every command through `env -i`: a different HOME alone can still reach the real daemon through inherited Orchestrator variables.
+2. **Keep one scratch home for the whole exercise.** `config` and setup write settings and backups under the home they run with, and restore looks for backups there, so create the home once and keep it until you have restored. Run every command through `env -i`: a different HOME alone can still reach the real daemon through inherited Orchestrator variables.
 3. **Preview, apply, then undo.** Preview without `--apply` until it shows only what you expect, then apply, check, and restore the backup that setup printed, all from the same home.
 
 ```sh
