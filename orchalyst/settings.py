@@ -263,6 +263,25 @@ def as_dict(s: Settings) -> dict:
     return asdict(s)
 
 
+def overview(plain: dict) -> list[tuple[str, str, str]]:
+    """Rows for people from as_dict(): a label, its values, and what was changed and where."""
+    places = {"defaults": "your defaults", "project": "this project"}
+    sources = plain["sources"]
+    rows = []
+    for role in ALL_ROLES:
+        changed = {}
+        for key in FIELDS:
+            place = places.get(sources[f"{role}.{key}"])
+            if place:
+                changed.setdefault(place, []).append(key)
+        origin = "; ".join(f"{', '.join(keys)}: {place}" for place, keys in changed.items())
+        rows.append((role, " / ".join(plain[role][key] for key in FIELDS), origin))
+    chosen = "by task" + (f", prefer {plain['prefer']}" if plain["prefer"] else "")
+    if plain["mode"] == "only":
+        chosen = "only the configured worker"
+    return [*rows, ("workers", chosen, places.get(sources["mode"], ""))]
+
+
 def applied_file(root, pid):
     return root / ("applied-" + hashlib.sha256(pid.encode("utf-8")).hexdigest() + ".json")
 

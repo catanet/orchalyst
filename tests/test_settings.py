@@ -273,6 +273,40 @@ class EditTests(unittest.TestCase):
                 self.edited(change)
 
 
+class OverviewTests(unittest.TestCase):
+    def rows(self, config, pid=None):
+        return settings.overview(settings.as_dict(settings.resolve(config, pid)))
+
+    def test_built_in_values_have_no_origin(self):
+        self.assertEqual(self.rows(EMPTY), [
+            ("orchestrator", "claude-code / opus / xhigh / bypass-permissions", ""),
+            ("worker", "codex / astra / max / bypass-permissions", ""),
+            ("reviewer", "claude-code / opus / max / keep", ""),
+            ("workers", "by task", ""),
+        ])
+
+    def test_rows_name_what_was_changed_and_where(self):
+        config = settings.edit(EMPTY, None, Edit(only="opus"))
+        _, worker, _, workers = self.rows(config)
+        self.assertEqual(worker[1:], (
+            "claude-code / opus / max / bypass-permissions", "agent, model: your defaults"
+        ))
+        self.assertEqual(workers, ("workers", "only the configured worker", "your defaults"))
+
+        config = settings.edit(config, "p", Edit(roles={"worker": {"effort": "high"}}))
+        _, worker, _, workers = self.rows(config, "p")
+        self.assertEqual(worker[1:], (
+            "claude-code / opus / high / bypass-permissions",
+            "agent, model: your defaults; effort: this project",
+        ))
+        self.assertEqual(workers[2], "your defaults")
+
+        config = settings.edit(config, "p", Edit(prefer="astra"))
+        self.assertEqual(
+            self.rows(config, "p")[3], ("workers", "by task, prefer astra", "this project")
+        )
+
+
 class StateTests(unittest.TestCase):
     """Run in a state folder that does not exist yet."""
 
