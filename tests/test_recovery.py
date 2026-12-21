@@ -8,14 +8,18 @@ import os
 import subprocess
 import unittest
 from contextlib import ExitStack, redirect_stdout
+from typing import Any
 from unittest.mock import patch
 
 from tests.helpers import SYMLINKS, temp_env, written
-from orchalyst import core
+from orchalyst import core, settings
+from orchalyst.settings import BUILT_IN, Edit
 from tests.test_policy import Fixture, catalog
 
 
-class RecoveryTests(unittest.TestCase):
+class Case(unittest.TestCase):
+    """One synthetic project and its chat, in a throwaway home."""
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -23,8 +27,8 @@ class RecoveryTests(unittest.TestCase):
         self.h = Fixture()
         self.original = self.h.project("p")
         self.selection = core.identity(self.h.live)
-        self.desired = core.proposed(self.original, catalog(), "adaptive")
-        self.goal = core.baseline(catalog())["orchestrator"]
+        self.desired = core.proposed(self.original, catalog(), "adaptive", BUILT_IN)
+        self.goal = core.selection(core.targets(catalog(), BUILT_IN)["orchestrator"])
         self.args = argparse.Namespace(project="p", action="setup", apply=True, align_idle=True)
         self.output = stack.enter_context(redirect_stdout(io.StringIO()))
         stack.enter_context(patch.object(core, "Host", return_value=self.h))
@@ -44,6 +48,24 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.h.p, self.original)
         self.assertEqual(core.identity(self.h.live), self.selection)
 
+    def configure(self, change, pid=None):
+        """Save a change the way `orchalyst config` does."""
+        previous = settings.load(core.ROOT)
+        settings.save(core.ROOT, settings.edit(previous, pid, change), previous)
+
+    def preview(self, **options):
+        """The lines a dry run prints."""
+        self.output.seek(0)
+        self.output.truncate()
+        values = {**vars(self.args), "apply": False, "align_idle": False, **options}
+        self.assertEqual(core.setup(argparse.Namespace(**values)), 0)
+        return [line.strip() for line in self.output.getvalue().splitlines()]
+
+    def record(self) -> Any:
+        return settings.load_applied(core.ROOT, "p")
+
+
+class RecoveryTests(Case):
     def test_snapshot_failure_prevents_both_writes(self):
         with patch.object(core, "snapshot", side_effect=OSError), self.assertRaises(OSError):
             core.setup(self.args)
@@ -244,7 +266,7 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(self.h, "cli") as switch, patch.object(core.time, "sleep") as pause:
             self.assertEqual(core.setup(self.args), 1)
         switch.assert_called_once_with(
-            "session", "switch", "p-1", "--model", self.goal[1], "--effort", "high"
+            "session", "switch", "p-1", "--model", self.goal[1], "--effort", self.goal[2]
         )
         pause.assert_not_called()
         self.assertIn("Chat switch pending or unconfirmed", self.output.getvalue())
@@ -252,7 +274,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotIn("verified idle chat", self.output.getvalue())
         self.assertEqual(self.h.p["config"], self.desired)
         self.assertEqual(core.identity(self.h.live), self.selection)
-        self.h.live.update(model=self.goal[1], effort="high")
+        self.h.live.update(model=self.goal[1], effort=self.goal[2])
         self.assertEqual(self.restore(), 0)
         self.assert_original()
 
@@ -463,7 +485,7 @@ class RecoveryTests(unittest.TestCase):
         self.h.live["model"] = self.goal[1]
         with patch.object(self.h, "cli") as switch:
             core.align(self.h, self.original, "p-1", self.goal)
-            switch.assert_called_once_with("session", "switch", "p-1", "--effort", "high")
+            switch.assert_called_once_with("session", "switch", "p-1", "--effort", self.goal[2])
             self.h.live["effort"] = self.goal[2]
             core.align(self.h, self.original, "p-1", self.goal)
             self.assertEqual(switch.call_count, 1)
@@ -534,7 +556,7 @@ class RecoveryTests(unittest.TestCase):
         source = self.backup()
         with patch.object(self.h, "cli"):
             self.assertEqual(self.restore(source), 1)
-        self.h.live.update(model="opus", effort="xhigh")
+        self.h.live.update(model=self.selection[1], effort=self.selection[2])
         config = self.h.p["config"]
         config["orchestrator"]["agentConfig"]["model"] = "opus"
         config["agentRules"] = "changed separately"
@@ -572,6 +594,8 @@ class RecoveryTests(unittest.TestCase):
             "before": "settings",
             "oldSession": None,
             "targetSession": None,
+            "managed": None,
+            "applied": "settings",
         }
         self.assertEqual(set(record), set(invalid))
         cases = {f"missing {k}": {n: v for n, v in record.items() if n != k} for k in invalid}
@@ -600,3 +624,532 @@ class RecoveryTests(unittest.TestCase):
             snapshot.assert_not_called()
             write.assert_not_called()
             switch.assert_not_called()
+
+
+class SettingsTests(Case):
+    """Setup follows config.json, and says so plainly when that loosens an approval."""
+
+    def test_the_running_chat_is_switched_to_the_configured_coordinator(self):
+        self.configure(Edit(roles={"orchestrator": {"model": "sonnet", "effort": "max"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(core.identity(self.h.live), ("claude-code", "claude-sonnet-5-5", "max"))
+        self.assertEqual(core.saved(self.h.p["config"], "orchestrator"), core.identity(self.h.live))
+
+    def test_settings_changed_after_the_preview_are_refused(self):
+        for role in core.ROLES:
+            spec = self.h.p["config"].setdefault(role, {})
+            spec.setdefault("agentConfig", {})["permissions"] = "bypass-permissions"
+        self.original = self.h.project("p")
+        for change in (
+            Edit(roles={"worker": {"effort": "high"}}),
+            # The project would end up the same, but not for the reason the user saw.
+            Edit(roles={"worker": {"approval": "keep"}}),
+        ):
+            with self.subTest(change=change):
+                self.args.apply = False
+                core.setup(self.args)
+                self.configure(change)
+                self.args.apply = True
+                with self.assertRaisesRegex(core.Issue, "new preview"):
+                    core.setup(self.args)
+                self.args = argparse.Namespace(project="p", action="setup", apply=True, align_idle=True)
+        self.assert_original()
+        self.assertEqual(written(core.ROOT), ["config.json"])
+
+    def test_a_change_to_bypass_is_explained_with_the_command_that_changes_it(self):
+        def notes():
+            return [line for line in self.preview() if "without asking" in line]
+
+        meaning = "note: Bypass permissions lets agents act without asking you. "
+        # A project's own setting beats the one for every project, so only naming it always works.
+        command = "To change it: orchalyst config --project p"
+        self.assertEqual(notes(), [
+            meaning + "It is orchalyst's built-in default. " + command
+            + " --orchestrator --approval default --worker --approval default",
+        ])
+        self.configure(Edit(roles={"worker": {"approval": "bypass-permissions"}}))
+        self.assertEqual(notes(), [
+            meaning + "It is orchalyst's built-in default for the orchestrator. " + command
+            + " --orchestrator --approval default --worker --approval default",
+        ])
+        self.configure(Edit(roles={"orchestrator": {"approval": "default"}}))
+        self.assertEqual(notes(), [meaning + command + " --worker --approval default"])
+        self.configure(Edit(roles={"worker": {"approval": "default"}}))
+        self.assertEqual(notes(), [])
+        self.configure(Edit(roles={"reviewer": {"approval": "bypass-permissions"}}), "p")
+        self.assertEqual(notes(), [meaning + command + " --reviewer --approval default"])
+        self.h.p["config"]["reviewers"][0]["agentConfig"] = {"permissions": "bypass-permissions"}
+        self.assertEqual(notes(), [])
+
+
+class OverrideTests(Case):
+    """Setup with settings options: the project's override is previewed, then saved with it."""
+
+    def saved(self):
+        return settings.load(core.ROOT)["projects"].get("p")
+
+    def test_a_preview_shows_the_override_and_saves_nothing(self):
+        self.args.apply = False
+        self.args.change = Edit(only="opus", roles={"worker": {"effort": "high"}})
+        self.assertEqual(core.setup(self.args), 0)
+        lines = [line.strip() for line in self.output.getvalue().splitlines()]
+        start = lines.index("override worker agent codex -> claude-code")
+        self.assertEqual(lines[start : start + 4], [
+            "override worker agent codex -> claude-code",
+            "override worker model astra -> opus",
+            "override worker effort max -> high",
+            "override workers by task -> only the configured worker",
+        ])
+        self.assertIn("worker unset/unset/unset -> claude-code/claude-opus-5-5/high", lines)
+        self.assertTrue(self.args.changed)
+        self.assert_original()
+        self.assertEqual(written(core.ROOT), [])
+
+    def test_the_override_is_saved_after_the_backup_and_before_the_first_write(self):
+        steps = []
+
+        def note(name, function):
+            def call(*args, **kwargs):
+                if args[0] != "project.get" and args[0] != "session.get":
+                    steps.append(name)
+                return function(*args, **kwargs)
+
+            return call
+
+        def apply():
+            with (
+                patch.object(core, "snapshot", side_effect=note("backup", core.snapshot)),
+                patch.object(settings, "save", side_effect=note("override", settings.save)),
+                patch.object(self.h, "call", side_effect=note("configure", self.h.call)),
+                patch.object(self.h, "cli", side_effect=note("switch", self.h.cli)),
+            ):
+                self.assertEqual(core.setup(self.args), 0)
+
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        apply()
+        self.assertEqual(steps, ["backup", "override", "configure", "switch"])
+        self.assertEqual(self.saved(), {"worker": {"effort": "high"}})
+        self.assertEqual(core.saved(self.h.p["config"], "worker")[2], "high")
+        # A saved alias stays, so the chat's exact model has to be switched first.
+        steps.clear()
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        self.h.p["config"]["orchestrator"]["agentConfig"]["model"] = "opus"
+        self.h.live["model"] = "claude-opus-5-4"
+        self.args.change = Edit(roles={"worker": {"effort": "xhigh"}})
+        with patch.object(self.h, "catalog", return_value=(models, [])):
+            apply()
+        self.assertEqual(steps, ["backup", "override", "switch", "configure"])
+        self.assertEqual(self.saved(), {"worker": {"effort": "xhigh"}})
+
+    def test_a_failed_write_is_retried_with_the_saved_override(self):
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        call = self.h.call
+
+        def fail(action, **kw):
+            if action == "project.configure":
+                raise core.Issue("CONFIG_CONFLICT")
+            return call(action, **kw)
+
+        with (
+            patch.object(self.h, "call", side_effect=fail),
+            self.assertRaisesRegex(core.Issue, "not written"),
+        ):
+            core.setup(self.args)
+        self.assert_original()
+        self.assertEqual(self.saved(), {"worker": {"effort": "high"}})
+        self.args.change = None
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(core.saved(self.h.p["config"], "worker")[2], "high")
+
+    def test_a_chat_that_turns_busy_holds_back_the_override_too(self):
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        self.assertEqual(core.setup(self.args), 0)
+        for order, model, change in (
+            ("settings first", "claude-opus-5-5", {"effort": "high"}),
+            ("switch first", "opus", {"effort": "high"}),
+            ("switch only", "claude-opus-5-5", {"approval": "keep"}),
+        ):
+            self.h.p["config"]["orchestrator"]["agentConfig"]["model"] = model
+            self.h.live.update(effort="high", status="idle")
+            ready = self.h.project("p")
+            self.args.change = Edit(roles={"worker": change})
+            with (
+                self.subTest(order),
+                patch.object(self.h, "catalog", return_value=(models, [])),
+                patch.object(core, "snapshot", side_effect=lambda *a: self.h.live.update(status="working")),
+                patch.object(self.h, "cli") as switch,
+            ):
+                self.assertEqual(core.setup(self.args), 1)
+                switch.assert_not_called()
+                self.assertEqual(self.h.p, ready)
+                self.assertIsNone(self.saved())
+
+    def test_an_apply_that_waits_for_a_switch_saves_no_override(self):
+        with patch.object(self.h, "cli"):
+            self.assertEqual(core.setup(self.args), 1)
+        self.args.change = Edit(roles={"worker": {"effort": "low"}})
+        self.assertEqual(core.setup(self.args), 1)
+        self.assertIn("Project settings not saved yet", self.output.getvalue())
+        self.assertIsNone(self.saved())
+
+    def test_a_refused_setup_saves_no_override(self):
+        for change, reason in (
+            (Edit(roles={"worker": {"model": "gpt-6.9-astra"}}), "worker: codex does not offer"),
+            (Edit(roles={"reviewer": {"agent": "codex", "model": "opus"}}), "opus"),
+        ):
+            self.args.change = change
+            with self.subTest(reason=reason), self.assertRaisesRegex(core.Issue, reason):
+                core.setup(self.args)
+        self.assert_original()
+        self.assertEqual(written(core.ROOT), [])
+
+    def test_an_override_that_changes_nothing_in_the_project_is_still_saved(self):
+        self.assertEqual(core.setup(self.args), 0)
+        ready = self.h.project("p")
+        backups = len(list(core.ROOT.glob("backups/*")))
+        for change, layer, line in (
+            (
+                Edit(roles={"worker": {"approval": "keep"}}), {"worker": {"approval": "keep"}},
+                "override worker approval bypass-permissions -> keep",
+            ),
+            (
+                Edit(reset=("all",), roles={"worker": {"effort": "max"}}), {"worker": {"effort": "max"}},
+                "override worker approval keep -> bypass-permissions",
+            ),
+            (Edit(reset=("all",)), None, "override with the same values"),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, self.preview(change=change))
+                self.assertNotEqual(self.saved(), layer)
+                self.args.change = change
+                with patch.object(self.h, "cli") as switch:
+                    self.assertEqual(core.setup(self.args), 0)
+                switch.assert_not_called()
+                self.assertTrue(self.args.changed)
+                self.assertIn("  no changes to the project\n", self.output.getvalue())
+                self.assertEqual(self.saved(), layer)
+        self.assertEqual(self.h.p, ready)
+        self.assertEqual(len(list(core.ROOT.glob("backups/*"))), backups)
+
+
+class AppliedRecordTests(Case):
+    """An apply records the settings now in force, once the project is known to hold them."""
+
+    def test_the_record_holds_the_settings_and_the_exact_models(self):
+        self.args.change = Edit(only="opus")
+        self.assertEqual(core.setup(self.args), 0)
+        roles = {"orchestrator": "xhigh", "worker": "max", "reviewer": "max"}
+        targets = {
+            name: {
+                "agent": "claude-code", "model": "claude-opus-5-5", "effort": effort,
+                "approval": "keep" if name == "reviewer" else "bypass-permissions",
+            }
+            for name, effort in roles.items()
+        }
+        self.assertEqual(self.record(), {
+            "version": 1,
+            "project": "p",
+            "rootHash": core.digest(self.original["path"]),
+            "policy": "1.1",
+            "settings": settings.as_dict(settings.resolve(settings.load(core.ROOT), "p")),
+            "targets": targets,
+            "choices": {
+                tier: [["claude-code", "claude-opus-5-5", ["max"]]] for tier in core.FAMILIES
+            },
+        })
+
+    def test_an_apply_without_changes_repairs_the_record_only_when_needed(self):
+        self.assertEqual(core.setup(self.args), 0)
+        first = self.record()
+        backups = len(list(core.ROOT.glob("backups/*")))
+        with patch.object(settings, "save_applied") as save:
+            self.assertEqual(core.setup(self.args), 0)
+        save.assert_not_called()
+        settings.save_applied(core.ROOT, "p", None)
+        self.args.apply = False
+        core.setup(self.args)
+        self.assertIsNone(self.record())
+        self.args.apply = True
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.record(), first)
+        # A new Sonnet changes what workers may use, though not the project's own settings.
+        models = catalog()
+        models["sonnet"] = models["claude-sonnet-5-6"] = {**models["sonnet"], "id": "claude-sonnet-5-6"}
+        with patch.object(self.h, "catalog", return_value=(models, [])):
+            self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.record()["choices"]["standard"][1][1], "claude-sonnet-5-6")
+        self.assertEqual(len(list(core.ROOT.glob("backups/*"))), backups)
+
+    def test_settings_saved_without_the_chat_are_recorded(self):
+        def busy(*args):
+            raise core.ChatBusy("Chat is busy.")
+
+        for name, chat in (
+            ("busy from the start", {"status": "working"}),
+            ("busy when switched", {"cli": busy}),
+            ("switch pending", {"cli": lambda *args: None}),
+        ):
+            with self.subTest(name):
+                self.h.p = copy.deepcopy(self.original)
+                self.h.live["status"] = chat.get("status", "idle")
+                settings.save_applied(core.ROOT, "p", None)
+                with patch.object(self.h, "cli", side_effect=chat.get("cli")):
+                    self.assertEqual(core.setup(self.args), 1)
+                self.assertEqual(self.h.p["config"], self.desired)
+                self.assertEqual(self.record()["targets"]["worker"]["model"], "gpt-6.3-astra")
+        # With that switch still pending, an apply that leaves the chat alone is recorded too.
+        self.args.align_idle = False
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        self.assertEqual(core.setup(self.args), 1)
+        self.assertIn("record is unresolved", self.output.getvalue())
+        self.assertEqual(self.record()["targets"]["worker"]["effort"], "high")
+
+    def test_settings_that_were_not_saved_are_not_recorded(self):
+        def edit(*args):
+            Fixture.cli(self.h, *args)
+            self.h.p["config"]["autoInjectCI"] = True
+
+        call = self.h.call
+
+        def fail(action, **kw):
+            if action == "project.configure":
+                raise core.Issue("CONFIG_CONFLICT")
+            return call(action, **kw)
+
+        for name, options in (
+            ("the write failed", {"attribute": "call", "side_effect": fail}),
+            ("the final check failed", {"attribute": "cli", "side_effect": edit}),
+        ):
+            with (
+                self.subTest(name),
+                patch.object(self.h, **options),
+                self.assertRaises(core.Issue),
+            ):
+                core.setup(self.args)
+            self.assertIsNone(self.record())
+        # The saved alias stays, so the chat switches first and the settings wait for it.
+        self.h.p = copy.deepcopy(self.original)
+        self.h.p["config"]["orchestrator"] = {"agent": "claude-code", "agentConfig": {"model": "opus"}}
+        self.h.live.update(model="claude-opus-5-4", effort="high")
+        for marker in core.ROOT.glob("pending-*.json"):
+            marker.unlink()
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        with (
+            patch.object(self.h, "catalog", return_value=(models, [])),
+            patch.object(self.h, "cli"),
+        ):
+            self.assertEqual(core.setup(self.args), 1)
+        self.assertIn("settings not saved", self.output.getvalue())
+        self.assertIsNone(self.record())
+
+    def test_a_damaged_record_stops_setup_before_any_write(self):
+        core.ROOT.mkdir()
+        file = settings.applied_file(core.ROOT, "p")
+        for content in ("{", '{"version": 1, "project": "other"}'):
+            file.write_text(content)
+            with self.subTest(content), self.assertRaisesRegex(core.Issue, "applied-"):
+                core.setup(self.args)
+            self.assertEqual(file.read_text(), content)
+        self.assert_original()
+        self.assertEqual(written(core.ROOT), [file.name])
+
+    def test_a_restore_puts_back_the_record_its_backup_holds(self):
+        self.assertEqual(core.setup(self.args), 0)
+        first, backup = self.record(), self.backup()
+        self.assertIsNone(json.loads(backup.read_text())["applied"])
+        self.configure(Edit(roles={"worker": {"effort": "high"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertNotEqual(self.record(), first)
+        newest = max(core.ROOT.glob("backups/*.json"), key=lambda path: path.name)
+        self.assertEqual(json.loads(newest.read_text())["applied"], first)
+        self.assertEqual(self.restore(newest), 0)
+        self.assertEqual(self.record(), first)
+        self.assertEqual(self.restore(backup), 0)
+        self.assertIsNone(self.record())
+
+    def test_a_restore_without_changes_still_puts_the_record_back(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.h.p = copy.deepcopy(self.original)
+        self.h.live.update(model=self.selection[1], effort=self.selection[2])
+        self.assertIsNotNone(self.record())
+        self.assertEqual(self.restore(align=False), 0)
+        self.assertIn("no settings changes", self.output.getvalue())
+        self.assertIsNone(self.record())
+
+
+class BackupTests(Case):
+    """Restoring backups made by this version, and those made by 1.0 for its six fields."""
+
+    # What 1.0 managed, written out here so that a change to MANAGED cannot hide a break.
+    SIX = (
+        "orchestratorRules", "agentRules", "workersRequestReview", "autoReview", "worker",
+        "orchestrator",
+    )
+
+    def newest(self):
+        return max(core.ROOT.glob("backups/*.json"), key=lambda path: path.name)
+
+    def six(self, config):
+        return {key: config[key] for key in self.SIX if key in config}
+
+    def set_up_by_1_0(self, chat=None, target=None):
+        """Leave the project as 1.0 did, with the backup 1.0 wrote. Returns the backup."""
+        config = self.h.p["config"]
+        config.update(orchestratorRules="old O and 1.0 rules", agentRules="old A and 1.0 rules")
+        del config["autoReview"], config["workersRequestReview"]
+        config["worker"]["agent"] = "codex"
+        config["worker"]["agentConfig"].update(model="gpt-6.3-astra", effort="max")
+        config["orchestrator"] = {
+            "agent": "claude-code", "agentConfig": {"model": "claude-opus-5-5", "effort": "high"},
+        }
+        file = core.ROOT / "backups/p-20260101T000000000000Z.json"
+        file.parent.mkdir(parents=True)
+        file.write_text(json.dumps({
+            "project": "p",
+            "rootHash": core.digest(self.original["path"]),
+            "before": self.six(self.original["config"]),
+            "expectedHash": core.digest(self.six(config)),
+            "originalHash": core.digest(self.original["config"]),
+            "oldSession": chat,
+            "targetSession": target,
+        }))
+        return file
+
+    def test_a_new_backup_lists_its_fields(self):
+        self.assertEqual(core.setup(self.args), 0)
+        backup = json.loads(self.newest().read_text())
+        self.assertEqual(backup["managed"], [*self.SIX, "reviewers"])
+        self.assertEqual(backup["before"]["reviewers"], [{"harness": "codex"}])
+
+    def test_restore_puts_back_the_reviewer_but_never_changes_config_json(self):
+        self.assertEqual(core.setup(self.args), 0)
+        first = self.newest()
+        ready = self.h.project("p")
+        self.configure(Edit(roles={"worker": {"effort": "high"}, "reviewer": {"effort": "high"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertNotEqual(self.h.p, ready)
+        config = (core.ROOT / "config.json").read_bytes()
+        with patch.object(settings, "load", side_effect=AssertionError("read config.json")):
+            self.assertEqual(self.restore(self.newest()), 0)
+            self.assertEqual(self.h.p, ready)
+            self.assertEqual(self.restore(first), 0)
+        self.assert_original()
+        self.assertEqual((core.ROOT / "config.json").read_bytes(), config)
+        self.assertIn("note: Restore never changes config.json", self.output.getvalue())
+
+    def test_a_changed_reviewer_stops_a_restore_that_covers_it(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.h.p["config"]["reviewers"][0]["agentConfig"]["effort"] = "low"
+        with self.assertRaisesRegex(core.Issue, "Managed fields changed"):
+            self.restore()
+
+    def test_a_1_0_backup_restores_its_six_fields_and_leaves_the_reviewer_alone(self):
+        source = self.set_up_by_1_0()
+        reviewers = [{"harness": "claude-code", "agentConfig": {"model": "claude-opus-5-4"}}]
+        self.h.p["config"]["reviewers"] = reviewers
+        ready = self.h.project("p")
+        self.assertEqual(self.restore(source, align=False), 0)
+        self.original["config"]["reviewers"] = reviewers
+        self.assert_original()
+        self.assertNotIn("reviewer ", self.output.getvalue())
+        # Undoing that restore covers the same six fields.
+        undo = json.loads(self.newest().read_text())
+        self.assertEqual(undo["managed"], list(self.SIX))
+        self.h.p["config"]["reviewers"] = [{"harness": "codex"}]
+        self.assertEqual(self.restore(self.newest(), align=False), 0)
+        self.assertEqual(self.six(self.h.p["config"]), self.six(ready["config"]))
+        self.assertEqual(self.h.p["config"]["reviewers"], [{"harness": "codex"}])
+
+    def test_a_1_0_backup_still_refuses_an_edit_to_its_own_fields(self):
+        source = self.set_up_by_1_0()
+        self.h.p["config"]["agentRules"] = "newer"
+        with self.assertRaisesRegex(core.Issue, "Managed fields changed"):
+            self.restore(source, align=False)
+        self.assertEqual(self.h.p["config"]["agentRules"], "newer")
+
+    def test_restoring_a_1_0_backup_removes_the_newer_record(self):
+        source = self.set_up_by_1_0()
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertIsNotNone(self.record())
+        self.assertEqual(self.restore(self.newest()), 0)
+        self.assertIsNone(self.record())
+        settings.save_applied(core.ROOT, "p", {"version": 1, "project": "p"})
+        self.assertEqual(self.restore(source, align=False), 0)
+        self.assertIsNone(self.record())
+
+    def test_a_switch_left_pending_by_1_0_still_proves_its_sync(self):
+        old = list(self.selection)
+        goal = ["claude-code", "opus", "max"]
+        source = self.set_up_by_1_0({"id": "p-1", "selection": old}, goal)
+        after = json.loads(source.read_text())["expectedHash"]
+        # When the switch lands, the daemon also saves the chat's alias as the project's model.
+        # The chat's model did not change, so only the record's proof explains that edit.
+        landed = copy.deepcopy(self.h.p["config"])
+        landed["orchestrator"]["agentConfig"]["model"] = "opus"
+        marker = core.pending_path(self.h.p, self.h.live)
+        core.write_private(marker, {
+            "previous": core.digest(old),
+            "target": core.digest(goal),
+            "sync": core.digest([old, goal, self.six(landed), after]),
+        })
+        with patch.object(self.h, "cli") as switch:
+            self.assertEqual(self.restore(source), 1)
+        switch.assert_not_called()
+        self.h.p["config"] = landed
+        self.h.live["effort"] = "max"
+        self.assertEqual(self.restore(source), 0)
+        self.assert_original()
+        self.assertFalse(marker.exists())
+
+    def test_a_switch_left_pending_while_undoing_1_0_proves_its_sync(self):
+        before, after = self.selection, ("claude-code", "claude-opus-5-5", "high")
+        source = self.set_up_by_1_0({"id": "p-1", "selection": before}, after)
+        self.h.live.update(model=after[1], effort=after[2])
+        with patch.object(self.h, "cli") as switch:
+            self.assertEqual(self.restore(source), 1)
+        # It lands later, and the daemon then saves the chat's model as the project's too.
+        self.h.cli(*switch.call_args.args)
+        self.assertEqual(core.identity(self.h.live), before)
+        self.assertEqual(self.restore(source), 0)
+        self.assert_original()
+
+    def test_new_fields_are_checked_before_a_restore_is_planned(self):
+        self.assertEqual(core.setup(self.args), 0)
+        source = self.newest()
+        record = json.loads(source.read_text())
+        before = record["before"]
+        six = {key: value for key, value in before.items() if key != "reviewers"}
+        cases = {
+            "managed is not a list": dict(record, managed="worker"),
+            "managed has an unknown field": dict(record, managed=[*record["managed"], "env"]),
+            "managed holds an object": dict(record, managed=[{}]),
+            "a saved field is not managed": dict(record, managed=list(self.SIX)),
+            "no list, yet a reviewer": {k: v for k, v in record.items() if k not in ("managed", "applied")},
+            "a list, yet no record": {k: v for k, v in record.items() if k != "applied"},
+            "a record, yet no list": {k: v for k, v in record.items() if k != "managed"} | {"before": six},
+            "a record of another project": dict(record, applied={"version": 1, "project": "q"}),
+            "a record that is not one": dict(record, applied=[]),
+            "reviewers is not a list": dict(record, before={**before, "reviewers": 5}),
+            "a reviewer is not an object": dict(record, before={**before, "reviewers": ["codex"]}),
+            "a reviewer without a name": dict(record, before={**before, "reviewers": [{"harness": 1}]}),
+            "a reviewer's model": dict(
+                record, before={**before, "reviewers": [{"agentConfig": {"model": 5}}]}
+            ),
+            "an approval": dict(
+                record, before={**before, "worker": {"agentConfig": {"permissions": True}}}
+            ),
+        }
+        ready = self.h.project("p")
+        for label, bad in cases.items():
+            with self.subTest(label), self.assertRaisesRegex(
+                core.Issue, "Backup file is unreadable or incomplete"
+            ):
+                source.write_text(json.dumps(bad))
+                self.restore(source)
+        self.assertEqual(self.h.p, ready)
+        source.write_text(json.dumps(record))
+        self.assertEqual(self.restore(source), 0)
+        self.assert_original()

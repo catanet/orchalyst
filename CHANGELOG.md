@@ -11,6 +11,8 @@
 
 The notable changes in each release. The application version is set in `orchalyst/__init__.py`. The managed policy version, `1.0`, is separate and changes only when the managed rules do.
 
+## 1.1.0 (unreleased)
+
 ## 1.0.0 - 2026-12-21
 
 The first packaged release.

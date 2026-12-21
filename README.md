@@ -8,7 +8,7 @@
 </p>
 
 <p>
-  <a href="./README.md"><img src="https://img.shields.io/badge/orchalyst-v1.0.0%20%C2%B7%20Orchestrator%20policy%20%C2%B7%20Python%203.10%2B%20%C2%B7%20Terminal%20app%20%C2%B7%20MIT-C1121F?style=for-the-badge&labelColor=0B0B0B" alt="orchalyst v1.0.0 · Orchestrator policy · Python 3.10+ · Terminal app · MIT"></a>
+  <a href="./README.md"><img src="https://img.shields.io/badge/orchalyst-v1.1.0%20%C2%B7%20Orchestrator%20policy%20%C2%B7%20Python%203.10%2B%20%C2%B7%20Terminal%20app%20%C2%B7%20MIT-C1121F?style=for-the-badge&labelColor=0B0B0B" alt="orchalyst v1.1.0 · Orchestrator policy · Python 3.10+ · Terminal app · MIT"></a>
 </p>
 
 <p>

@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from .. import core
+from .. import core, settings
 
 
 DATA_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
@@ -26,6 +26,8 @@ RULE_LABELS = {
     "orchestratorRules updated": "Orchestrator instructions: managed block updated",
     "agentRules updated": "Worker instructions: managed block updated",
 }
+# How the engine's explanation of a change to bypass-permissions starts.
+BYPASS_NOTE = "note: Bypass permissions "
 # Engine result lines after an apply, shown in its own words. Exit 1 can mean the
 # settings were saved with the chat left alone, or withheld until a pending switch lands.
 RESULT_LABELS = {"verified complete project config": "Project settings saved and verified."}
@@ -171,6 +173,9 @@ def detail(label, p, reviews):
         page.line("PROJECT DEFAULTS   /   " + p["profile"].upper(), "accent")
         for role, fields in p["defaults"].items():
             page.line(f"{role.title():14} {core.describe(fields)}")
+        if "settings" in p:
+            page.line("ORCHALYST SETTINGS", "accent")
+            settings_lines(page, p["settings"])
         page.line("ACTIVE COORDINATORS", "accent")
         for chat in p["sessions"]:
             page.line(f"{chat['id']}  {chat['status']}  {core.describe(chat['selection'])}")
@@ -183,6 +188,14 @@ def detail(label, p, reviews):
     if not p["issues"]:
         page.line("No project policy flags.", "good")
     return page
+
+
+def settings_lines(page, plain):
+    """Show each role's settings, and under a role what the owner changed and where."""
+    for label, values, origin in settings.overview(plain):
+        page.line(f"{label.title():14} {values}")
+        if origin:
+            page.line(f"{'':14} {origin}", "muted")
 
 
 def model_page():
@@ -266,21 +279,28 @@ def setup_output(args, buf, *, on_start=None):
             return core.setup(args)
 
 
-def change_line(line):
+def change_line(line: str) -> tuple[str, str]:
     key, _, value = line.partition(" = ")
     if key in REVIEW_LABELS and value in ("True", "False"):
         if value == "True":
             return f"WARNING: {REVIEW_LABELS[key]}: on", "warn"
         return f"{REVIEW_LABELS[key]}: off", ""
+    role, _, change = line.partition(" approval ")
+    if role in settings.ALL_ROLES and change.endswith(" -> bypass-permissions"):
+        return "WARNING: " + line, "warn"
+    if line.startswith(BYPASS_NOTE):
+        return line.removeprefix("note: "), "warn"
     if line.startswith("idle chat "):
         return "Switch " + line, "warn"
     return RULE_LABELS.get(line, line), ""
 
 
 def planned_setting(line: str) -> bool:
-    """Match the engine's planned settings rows: role defaults and managed keys."""
+    """Match the engine's planned settings rows: role settings, managed keys and the Bypass note."""
+    if line.startswith(BYPASS_NOTE):
+        return True
     head, _, rest = line.partition(" ")
-    if head in core.ROLES:
+    if head in settings.ALL_ROLES:
         return " -> " in rest
     return head in core.MANAGED and (rest == "updated" or rest.startswith("= "))
 
