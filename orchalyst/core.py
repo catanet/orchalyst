@@ -953,6 +953,21 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
 
 
+def compact(value):
+    """A config without its empty sections. Orchestrator adds and drops those by itself."""
+    if isinstance(value, list):
+        return [compact(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    kept = {k: compact(v) for k, v in value.items()}
+    return {k: v for k, v in kept.items() if v != {}}
+
+
+def same(a, b):
+    """Whether two configs hold the same settings."""
+    return compact(a) == compact(b)
+
+
 def changes(old, new):
     """The preview's lines. An approval has its own, so a looser one does not go unnoticed."""
     result = []
@@ -1070,7 +1085,7 @@ def write_config(h, p, new):
             actual = h.project(p["id"])["config"]
         except (Issue, OSError, subprocess.TimeoutExpired):
             raise Issue(f"{reason}. Cannot verify whether settings were written.") from None
-        if actual == new:
+        if same(actual, new):
             status = "settings written"
         elif actual == current["config"]:
             status = "settings not written"
@@ -1078,8 +1093,8 @@ def write_config(h, p, new):
             status = "settings not written as requested. Inspect the readback and backup"
         raise Issue(f"{reason}. Project {status}.") from None
     actual = h.project(p["id"])["config"]
-    if actual != new:
-        diff = sorted(k for k in set(actual) | set(new) if actual.get(k) != new.get(k))
+    if not same(actual, new):
+        diff = sorted(k for k in set(actual) | set(new) if not same(actual.get(k, {}), new.get(k, {})))
         raise Issue("Readback mismatch. Inspect backup before retry: " + ",".join(diff))
 
 
@@ -1579,11 +1594,15 @@ def restore_plan(p, live, args, pending_sync=None):
         elif args.align_idle:
             raise Issue("Chat has since changed. Review before restoring.")
 
-    # Compare before directly. Legacy originalHash includes unrelated fields.
-    if digest(managed) != record["expectedHash"] and managed != before and not synced:
+    # Compare before directly. Legacy originalHash includes unrelated fields. The expected hash
+    # covers the fields as submitted, which can lack the empty sections the daemon shows.
+    expected = record["expectedHash"] in (digest(managed), digest(compact(managed)))
+    if not expected and not same(managed, before) and not synced:
         raise Issue("Managed fields changed since backup. Review the differences manually.")
     new = {k: v for k, v in old.items() if k not in keys}
     new.update(before)
+    if same(old, new):
+        new = old  # Already restored, so there is nothing to submit.
     # 1.0 kept no record of what it applied, so none was in force when it made this backup.
     return new, target, same_chat and args.align_idle, keys, record.get("applied")
 
@@ -1776,10 +1795,10 @@ def run_setup(args):
             return 1
         if switch_first:
             p = h.project(pid)
-            if p["config"] not in (synced_defaults(old, target), old):
+            if not any(same(p["config"], c) for c in (synced_defaults(old, target), old)):
                 raise Issue("Concurrent edit after chat change. No further settings written.")
             write_config(h, p, new)
-    if h.project(pid)["config"] != new:
+    if not same(h.project(pid)["config"], new):
         raise Issue("Final settings check failed.")
     if waiting:
         print_line("  Project settings saved and checked. The pending switch record is unresolved.")
