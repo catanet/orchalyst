@@ -302,10 +302,10 @@ class CliTests(CliCase):
         self.state["models"]["claude-code"].append({"id": "opus", "label": "Opus 5.5"})
         project = self.state["projects"]["p"]
         project["config"]["orchestrator"] = {
-            "agent": "claude-code", "agentConfig": {"model": "opus", "effort": "xhigh"},
+            "agent": "claude-code", "agentConfig": {"model": "opus", "effort": "high"},
         }
         project["configRevision"] = revision(project["config"])
-        self.state["sessions"][0].update(model="claude-opus-5-5", effort="xhigh")
+        self.state["sessions"][0].update(model="claude-opus-5-5", effort="high")
         self.save()
         before = json.loads(self.file.read_bytes())
         for args in (("setup", "p"), ("restore", "p", "BACKUP")):
@@ -326,12 +326,14 @@ class CliTests(CliCase):
 
     def test_a_save_the_daemon_stores_differently_fails_closed(self):
         # A stored config the daemon would normalize on save, such as one from an older build.
-        self.state["projects"]["p"]["config"]["reviewers"] = [{"harness": "codex"}]
+        del self.state["projects"]["p"]["config"]["trackerIntake"]
         self.save()
         out, err = self.invoke(3, "setup", "p", "--apply")
         self.assertIn("backup", out)
         self.assertNotIn("verified", out)
-        self.assertEqual(err, "orchalyst: Readback mismatch. Inspect backup before retry: reviewers\n")
+        self.assertEqual(
+            err, "orchalyst: Readback mismatch. Inspect backup before retry: trackerIntake\n"
+        )
 
     def test_usage_errors_show_the_command_synopsis(self):
         for args in (
@@ -445,7 +447,7 @@ class CliTests(CliCase):
             ("env", "custom environment"),
             ("revision", "Missing config revision"),
             ("mode", "provider-specific mode"),
-            ("catalog", "Opus High or Astra Max unavailable"),
+            ("catalog", "orchestrator: claude-code does not offer opus at xhigh"),
             ("multiple", "Multiple coordinators"),
         )
         for field, reason in cases:
@@ -479,11 +481,11 @@ class CliTests(CliCase):
         desktop.mkdir()
         labels = desktop / "remotes.json"
         labels.write_text(json.dumps({"remotes": [{"label": HOSTILE}]}))
-        self.state["sessions"][0].update(model="claude-opus-5-5", effort="max")
+        self.state["models"]["claude-code"] = []
         self.save()
         out, err = self.invoke(1, "inventory")
         self.assertIn("desktop:demo]0;title[2J31mend (unverified)", out)
-        self.assertIn("is permitted during complex work", out)
+        self.assertIn("  - p-1: not compared", out)
         self.assertTrue(out.replace("\n", "").isprintable())
         self.assertEqual(err, "")
         labels.write_text("{")
@@ -923,7 +925,7 @@ class CliTests(CliCase):
         ):
             out = self.assert_pending("setup", "p", "--align-idle", "--apply")
             self.assertIn("settings not saved", out)
-            self.assertEqual(h.pending, ("session", "switch", "p-1", "--effort", "high"))
+            self.assertEqual(h.pending, ("session", "switch", "p-1", "--effort", "xhigh"))
             self.assertEqual(h.p, original)
             h.next_turn()
             self.invoke(0, "setup", "p", "--align-idle", "--apply")
