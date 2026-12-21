@@ -663,15 +663,14 @@ class SettingsTests(Case):
         meaning = "note: Bypass permissions lets agents act without asking you. "
         # A project's own setting beats the one for every project, so only naming it always works.
         command = "To change it: orchalyst config --project p"
-        self.assertEqual(notes(), [
+        both = (
             meaning + "It is orchalyst's built-in default. " + command
-            + " --orchestrator --approval default --worker --approval default",
-        ])
+            + " --worker --approval default --orchestrator --approval default"
+        )
+        self.assertEqual(notes(), [both])
+        # The coordinator still gets it from the built-in default.
         self.configure(Edit(roles={"worker": {"approval": "bypass-permissions"}}))
-        self.assertEqual(notes(), [
-            meaning + "It is orchalyst's built-in default for the orchestrator. " + command
-            + " --orchestrator --approval default --worker --approval default",
-        ])
+        self.assertEqual(notes(), [both])
         self.configure(Edit(roles={"orchestrator": {"approval": "default"}}))
         self.assertEqual(notes(), [meaning + command + " --worker --approval default"])
         self.configure(Edit(roles={"worker": {"approval": "default"}}))

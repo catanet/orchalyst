@@ -997,14 +997,15 @@ def override_lines(previous, config, pid):
 def bypass_note(pid, s, old, new):
     """Say what a change to Bypass means, whether it is the built-in default, and how to change it."""
     bypass = "bypass-permissions"
-    roles = [role for role in ALL_ROLES if approval(new, role) == bypass != approval(old, role)]
+    # The worker comes first, as in the command the README gives.
+    order = ("worker", "orchestrator", "reviewer")
+    roles = [role for role in order if approval(new, role) == bypass != approval(old, role)]
     if not roles:
         return ""
-    built_in = [role for role in roles if s.sources[role + ".approval"] == "built-in"]
-    which = "" if built_in == roles else " for the " + " and ".join(built_in)
+    built_in = any(s.sources[role + ".approval"] == "built-in" for role in roles)
     return (
         "Bypass permissions lets agents act without asking you. "
-        + (f"It is orchalyst's built-in default{which}. " if built_in else "")
+        + ("It is orchalyst's built-in default. " if built_in else "")
         # A project's own value beats the defaults, so only naming the project always works.
         + f"To change it: orchalyst config --project {pid}"
         + "".join(f" --{role} --approval default" for role in roles)
