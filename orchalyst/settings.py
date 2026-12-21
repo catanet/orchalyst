@@ -222,6 +222,10 @@ def edit(config: dict, pid: str | None, change: Edit) -> dict:
         layer.clear()
     for role in change.reset:
         layer.pop(role, None)
+    if "worker" in change.reset:
+        # Only and prefer choose the worker, so without this only Opus would become only Astra.
+        layer.pop("mode", None)
+        layer.pop("prefer", None)
 
     roles = {role: dict(fields) for role, fields in change.roles.items()}
     if change.only:

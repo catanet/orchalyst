@@ -206,15 +206,48 @@ class EditTests(unittest.TestCase):
         config, _ = self.edited(Edit(only="opus"), Edit(reset=("all",)))
         self.assertEqual(config, EMPTY)
 
+    def test_resetting_the_worker_also_drops_how_workers_are_chosen(self):
+        # Otherwise only Opus would turn into only Astra.
+        for chosen in (Edit(only="opus"), Edit(prefer="opus")):
+            with self.subTest(chosen=chosen):
+                config, s = self.edited(chosen, Edit(reset=("worker",)))
+                self.assertEqual(config, EMPTY)
+                self.assertEqual((s.mode, s.prefer), ("by-task", ""))
+                self.assertEqual(s.worker, Role("codex", "astra", "max", "bypass-permissions"))
+                self.assertEqual(set(s.sources.values()), {"built-in"})
+
+    def test_resetting_a_projects_worker_returns_it_to_the_defaults(self):
+        config = settings.edit(EMPTY, None, Edit(only="opus"))
+        config = settings.edit(config, "p", Edit(only="astra"))
+        self.assertEqual(settings.resolve(config, "p").worker.model, "astra")
+        config = settings.edit(config, "p", Edit(reset=("worker",)))
+        s = settings.resolve(config, "p")
+        self.assertEqual((s.mode, s.worker.agent, s.worker.model), ("only", "claude-code", "opus"))
+        self.assertEqual((s.sources["mode"], s.sources["worker.model"]), ("defaults", "defaults"))
+        self.assertEqual(config["projects"], {})
+
+    def test_resetting_another_role_leaves_the_mode_alone(self):
+        roles = {"orchestrator": {"effort": "high"}, "reviewer": {"effort": "high"}}
+        for chosen in (Edit(only="opus", roles=roles), Edit(prefer="opus", roles=roles)):
+            with self.subTest(chosen=chosen):
+                _, before = self.edited(chosen)
+                config, s = self.edited(chosen, Edit(reset=("orchestrator", "reviewer")))
+                self.assertEqual((s.mode, s.prefer, s.worker), (before.mode, before.prefer, before.worker))
+                self.assertEqual(set(config["defaults"]), {"mode", "prefer", "worker"})
+
     def test_reset_comes_before_the_rest_of_the_change(self):
-        config, _ = self.edited(
-            Edit(roles={"worker": {"effort": "low"}, "reviewer": {"effort": "high"}}),
-            Edit(reset=("all",), only="opus"),
-        )
-        self.assertEqual(
-            config["defaults"],
-            {"mode": "only", "prefer": "", "worker": {"agent": "claude-code", "model": "opus"}},
-        )
+        for reset in ("all", "worker"):
+            for change, mode, prefer in (
+                (Edit(reset=(reset,), only="opus"), "only", ""),
+                (Edit(reset=(reset,), prefer="opus"), "by-task", "opus"),
+            ):
+                with self.subTest(change=change):
+                    earlier = Edit(only="astra", roles={"worker": {"effort": "low"}})
+                    config, _ = self.edited(earlier, change)
+                    worker = {"agent": "claude-code", "model": "opus"}
+                    self.assertEqual(
+                        config["defaults"], {"mode": mode, "prefer": prefer, "worker": worker}
+                    )
 
     def test_an_edit_touches_one_layer_of_a_copy(self):
         config = settings.edit(EMPTY, "q", Edit(roles={"worker": {"effort": "low"}}))
