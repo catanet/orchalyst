@@ -12,8 +12,9 @@ from unittest.mock import patch
 
 from tests.test_cli import NextTurn
 from tests.test_policy import Fixture
-from orchalyst import core
+from orchalyst import core, settings
 from orchalyst.app import screens
+from orchalyst.settings import Edit
 
 
 class ScreenTests(unittest.TestCase):
@@ -242,6 +243,36 @@ class ScreenTests(unittest.TestCase):
             ("WARNING: Workers request a built-in review: on", "warn"),
             ("Project settings saved and verified.", ""),
         ])
+
+
+class DetailTests(unittest.TestCase):
+    def inspected(self, config):
+        """The stored inventory row of a project checked against these settings."""
+        return {
+            "project": "p",
+            "profile": "adaptive",
+            "defaults": {role: ("codex", "gpt-6.3-astra", "max") for role in core.ROLES},
+            "settings": settings.as_dict(settings.resolve(config, "p")),
+            "sessions": [],
+            "notes": [],
+            "issues": [],
+        }
+
+    def test_details_show_the_settings_and_what_is_overridden(self):
+        config = {"version": 1, "defaults": {}, "projects": {}}
+        config = settings.edit(config, None, Edit(only="opus"))
+        config = settings.edit(config, "p", Edit(roles={"worker": {"effort": "high"}}))
+        lines = screens.detail("local", self.inspected(config), False).lines
+        start = lines.index(("ORCHALYST SETTINGS", "accent"))
+        self.assertEqual(lines[start + 1 : lines.index(("ACTIVE COORDINATORS", "accent"))], [
+            ("Orchestrator   claude-code / opus / xhigh / bypass-permissions", ""),
+            ("Worker         claude-code / opus / high / bypass-permissions", ""),
+            ("               agent, model: your defaults; effort: this project", "muted"),
+            ("Reviewer       claude-code / opus / max / keep", ""),
+            ("Workers        only the configured worker", ""),
+            ("               your defaults", "muted"),
+        ])
+
 
 class HostLabelTests(unittest.TestCase):
     def test_host_label_reads_the_name_without_starting_a_process(self):

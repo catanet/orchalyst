@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from .. import core
+from .. import core, settings
 
 
 DATA_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
@@ -171,6 +171,9 @@ def detail(label, p, reviews):
         page.line("PROJECT DEFAULTS   /   " + p["profile"].upper(), "accent")
         for role, fields in p["defaults"].items():
             page.line(f"{role.title():14} {core.describe(fields)}")
+        if "settings" in p:
+            page.line("ORCHALYST SETTINGS", "accent")
+            settings_lines(page, p["settings"])
         page.line("ACTIVE COORDINATORS", "accent")
         for chat in p["sessions"]:
             page.line(f"{chat['id']}  {chat['status']}  {core.describe(chat['selection'])}")
@@ -183,6 +186,14 @@ def detail(label, p, reviews):
     if not p["issues"]:
         page.line("No project policy flags.", "good")
     return page
+
+
+def settings_lines(page, plain):
+    """Show each role's settings, and under a role what the owner changed and where."""
+    for label, values, origin in settings.overview(plain):
+        page.line(f"{label.title():14} {values}")
+        if origin:
+            page.line(f"{'':14} {origin}", "muted")
 
 
 def model_page():
