@@ -1737,7 +1737,8 @@ def run_setup(args):
     # Verify settings first unless the switch could overwrite a different
     # intended default (e.g. restoring a project that had no saved model).
     switch_first = target and saved(new, "orchestrator")[:2] != target[:2]
-    if not switch_first and before and target and old != new:
+    # A chat that has turned busy holds back everything, setup's options included.
+    if before and target:
         try:
             eligible_chat(h, p, before["id"], target, before["selection"])
         except ChatBusy:

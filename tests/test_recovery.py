@@ -762,23 +762,37 @@ class OverrideTests(Case):
         self.assertEqual(core.setup(self.args), 0)
         self.assertEqual(core.saved(self.h.p["config"], "worker")[2], "high")
 
-    def test_an_apply_held_back_by_the_chat_saves_no_override(self):
-        self.args.change = Edit(roles={"worker": {"effort": "high"}})
-        with (
-            patch.object(core, "snapshot", side_effect=lambda *a: self.h.live.update(status="working")),
-            patch.object(self.h, "cli") as switch,
+    def test_a_chat_that_turns_busy_holds_back_the_override_too(self):
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        self.assertEqual(core.setup(self.args), 0)
+        for order, model, change in (
+            ("settings first", "claude-opus-5-5", {"effort": "high"}),
+            ("switch first", "opus", {"effort": "high"}),
+            ("switch only", "claude-opus-5-5", {"approval": "keep"}),
         ):
-            self.assertEqual(core.setup(self.args), 1)
-        switch.assert_not_called()
-        self.assertIsNone(self.saved())
-        self.h.live["status"] = "idle"
+            self.h.p["config"]["orchestrator"]["agentConfig"]["model"] = model
+            self.h.live.update(effort="high", status="idle")
+            ready = self.h.project("p")
+            self.args.change = Edit(roles={"worker": change})
+            with (
+                self.subTest(order),
+                patch.object(self.h, "catalog", return_value=(models, [])),
+                patch.object(core, "snapshot", side_effect=lambda *a: self.h.live.update(status="working")),
+                patch.object(self.h, "cli") as switch,
+            ):
+                self.assertEqual(core.setup(self.args), 1)
+                switch.assert_not_called()
+                self.assertEqual(self.h.p, ready)
+                self.assertIsNone(self.saved())
+
+    def test_an_apply_that_waits_for_a_switch_saves_no_override(self):
         with patch.object(self.h, "cli"):
             self.assertEqual(core.setup(self.args), 1)
-        # That switch is still pending, so the next change waits for it.
         self.args.change = Edit(roles={"worker": {"effort": "low"}})
         self.assertEqual(core.setup(self.args), 1)
         self.assertIn("Project settings not saved yet", self.output.getvalue())
-        self.assertEqual(self.saved(), {"worker": {"effort": "high"}})
+        self.assertIsNone(self.saved())
 
     def test_a_refused_setup_saves_no_override(self):
         for change, reason in (
@@ -1118,7 +1132,7 @@ class BackupTests(Case):
             "a record, yet no list": {k: v for k, v in record.items() if k != "managed"} | {"before": six},
             "a record of another project": dict(record, applied={"version": 1, "project": "q"}),
             "a record that is not one": dict(record, applied=[]),
-            "reviewers is not a list": dict(record, before={**before, "reviewers": {"harness": "codex"}}),
+            "reviewers is not a list": dict(record, before={**before, "reviewers": 5}),
             "a reviewer is not an object": dict(record, before={**before, "reviewers": ["codex"]}),
             "a reviewer without a name": dict(record, before={**before, "reviewers": [{"harness": 1}]}),
             "a reviewer's model": dict(
