@@ -1,5 +1,6 @@
 """Check Orchestrator policy. Run without arguments for the interactive menu.
-Setup and restore preview changes unless you specify --apply."""
+Config saves a settings change at once, without touching a project. Setup and restore preview
+changes unless you specify --apply."""
 
 import argparse
 import io
@@ -7,8 +8,9 @@ import os
 import sys
 from typing import NoReturn
 
-from . import __version__
+from . import __version__, core, settings
 from .core import FAMILIES, Issue, check, emit, inventory, setup, valid_project
+from .options import add_settings_options, read_change
 from .text import clean, print_line
 
 
@@ -96,8 +98,20 @@ def run(args_in):
         metavar="LABEL=ALIAS",
         help="Open a read-only SSH connection to a configured alias. Repeat for more hosts.",
     )
-    for command in (ck, inv):
+    config = sub.add_parser(
+        "config",
+        help="Show or change what each role runs. A change is saved at once.",
+        description="Show what each role runs, or save a change at once. A project changes only "
+        "when you run setup.",
+    )
+    config.add_argument(
+        "--project", metavar="ID",
+        help="Settings of this project only. Without it, your defaults for all projects.",
+    )
+    add_settings_options(config)
+    for command in (ck, inv, config):
         command.add_argument("--json", action="store_true", help="Print results or errors as JSON.")
+    for command in (ck, inv):
         command.add_argument(
             "--reviews",
             action="store_true",
@@ -136,8 +150,11 @@ def run(args_in):
             if not label.strip() or (sep and not alias.strip()):
                 inv.error("--ssh requires a nonempty label and alias")
         return inventory(args)
-    if not args.project or not valid_project(args.project):
+    everywhere = args.action == "config" and args.project is None
+    if not everywhere and not (args.project and valid_project(args.project)):
         command.error("Provide a valid project ID.")
+    if args.action == "config":
+        return run_config(args, read_change(config, args))
     if args.action == "check":
         if bool(args.worker) != bool(args.tier) or bool(args.requested_model) != (
             args.tier == "specialist"
@@ -147,3 +164,35 @@ def run(args_in):
             )
         return check(args)
     return setup(args)
+
+
+def run_config(args, change: settings.Edit | None) -> int:
+    """Show the settings, or save a change to them at once. No project is written."""
+    pid = args.project
+    previous = settings.load(core.ROOT)
+    config = previous if change is None else settings.edit(previous, pid, change)
+    old, new = (settings.as_dict(settings.resolve(c, pid)) for c in (previous, config))
+    if config != previous:
+        settings.save(core.ROOT, config, previous)
+    if args.json:
+        emit({**new, "project": pid})
+        return 0
+    print_line("orchalyst settings for", f"project {pid}" if pid else "all projects")
+    if change is None:
+        show_settings(new)
+        return 0
+    lines = settings.changed_values(old, new)
+    for line in lines:
+        print_line("  " + line)
+    if config == previous:
+        print_line("  no settings changes")
+    else:
+        print_line("  saved" if lines else "  saved, with the same values")
+    return 0
+
+
+def show_settings(plain):
+    rows = settings.overview(plain)
+    width = max(len(value) for _, value, _ in rows)
+    for label, value, origin in rows:
+        print_line(f"  {label:12}  {value:{width}}  {origin}".rstrip())

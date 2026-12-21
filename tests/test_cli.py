@@ -50,7 +50,9 @@ class Snapshots(NextTurn):
         result = super().call(action, **kw)
         return copy.deepcopy(result) if action == "session.get" else result
 
-class CliTests(unittest.TestCase):
+class CliCase(unittest.TestCase):
+    """One synthetic project, and the commands run in process against it."""
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -101,6 +103,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(status, expected, (args, out.getvalue(), err.getvalue()))
         return out.getvalue(), err.getvalue()
 
+    def assert_error(self, out, err, code):
+        self.assertEqual(err, "")
+        self.assertTrue(out.isascii())
+        value = json.loads(out)
+        self.assertEqual(set(value), {"error", "message"})
+        self.assertEqual(value["error"], code)
+        self.assertTrue(value["message"])
+
+
+class CliTests(CliCase):
     def test_isolation(self):
         self.assertFalse(any(k.startswith("AO_") for k in os.environ))
         self.assertEqual(Path.home(), self.home)
@@ -329,6 +341,10 @@ class CliTests(unittest.TestCase):
             ("check", "p", "--requested-model", "m"),
             ("setup", "/"), ("restore", "p"), ("setup", "p", "--unknown"),
             ("clear-pending",), ("clear-pending", "p", "--align-idle"),
+            # An empty ID, such as an unset variable, must not mean all projects.
+            *(("config", "--only", "opus", "--project", value) for value in ("", "bad/id")),
+            ("config", "p"), ("config", "--worker"), ("config", "--effort", "high"),
+            ("config", "--worker", "--agent", "codex", "--model", "opus"),
             ("inventory", "--local", "--ssh", "box"),
             *(("inventory", "--ssh", value) for value in ("", "=", "a=", "=a", " ", "a= ")),
         ):
@@ -338,23 +354,18 @@ class CliTests(unittest.TestCase):
                 self.assertIn(f"usage: orchalyst {args[0]} ", err)
                 self.assertIn(f"orchalyst {args[0]}: error:", err)
         self.assertFalse((self.home / "calls.jsonl").exists())
+        self.assertFalse(core.ROOT.exists())
 
     def test_json_usage_errors(self):
         for args in (
             ("check",), ("check", "p", "--tier", "bogus"), ("inventory", "--ssh", "x="),
             ("inventory", "--local", "--ssh", "x"), ("unknown",), ("check", "--bogus"),
+            ("config", "--project", ""), ("config", "--effort", "high"),
+            ("config", "--worker", "--agent", "codex", "--model", "opus"),
         ):
             with self.subTest(args=args):
                 out, err = self.invoke(2, *args, "--json")
                 self.assert_error(out, err, "usage_error")
-
-    def assert_error(self, out, err, code):
-        self.assertEqual(err, "")
-        self.assertTrue(out.isascii())
-        value = json.loads(out)
-        self.assertEqual(set(value), {"error", "message"})
-        self.assertEqual(value["error"], code)
-        self.assertTrue(value["message"])
 
     def test_runtime_failures_and_stderr_hygiene(self):
         self.state["failure"] = "not running. secret payload " + HOSTILE
@@ -408,6 +419,7 @@ class CliTests(unittest.TestCase):
     def test_command_help(self):
         overview, _ = self.invoke(0, "--help")
         self.assertIn("Set up one local project", overview)
+        self.assertIn("Show or change what each role runs", overview)
         # Keep in step with the README's exit code table.
         self.assertIn(
             "Exit codes: 0 OK; 1 flags, incomplete coverage, a deferred chat, or an apply "
@@ -417,6 +429,7 @@ class CliTests(unittest.TestCase):
         for action, terms in (
             ("check", ("AO_PROJECT_ID", "Worker session", "tier", "specialist", "JSON")),
             ("inventory", ("current host", "SSH", "JSON", "review")),
+            ("config", ("all projects", "save a change at once", "--worker --agent codex", "JSON")),
             ("setup", ("Project ID", "idle", "Save")),
             ("restore", ("Project ID", "backup file", "idle", "Save")),
         ):
@@ -424,7 +437,7 @@ class CliTests(unittest.TestCase):
                 out, err = self.invoke(0, action, "--help")
                 self.assertEqual(err, "")
                 for term in terms:
-                    self.assertIn(term, out)
+                    self.assertIn(term, " ".join(out.split()))
 
     def test_setup_refusals_do_not_submit_or_snapshot(self):
         cases = (
@@ -1012,3 +1025,169 @@ class CliTests(unittest.TestCase):
                         "Choose another backup for this project.\n",
                     )
             snapshot.assert_not_called()
+
+
+class ConfigTests(CliCase):
+    """orchalyst config: show the settings or save a change."""
+
+    def stored(self):
+        return json.loads((core.ROOT / "config.json").read_text(encoding="utf-8"))
+
+    def test_shows_the_built_in_settings_without_reading_a_project(self):
+        out, err = self.invoke(0, "config")
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "orchalyst settings for all projects",
+                "  orchestrator  claude-code / opus / xhigh / bypass-permissions",
+                "  worker        codex / astra / max / bypass-permissions",
+                "  reviewer      claude-code / opus / max / keep",
+                "  workers       by task",
+            ],
+        )
+        self.assertEqual(err, "")
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(core.ROOT.exists())
+
+    def test_names_what_is_not_built_in(self):
+        self.invoke(0, "config", "--only", "opus")
+        out, _ = self.invoke(0, "config")
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "orchalyst settings for all projects",
+                "  orchestrator  claude-code / opus / xhigh / bypass-permissions",
+                "  worker        claude-code / opus / max / bypass-permissions    "
+                "agent, model: your defaults",
+                "  reviewer      claude-code / opus / max / keep",
+                "  workers       only the configured worker                       your defaults",
+            ],
+        )
+        self.invoke(
+            0, "config", "--project", "p", "--prefer", "astra", "--reviewer", "--effort", "high"
+        )
+        self.invoke(0, "config", "--reviewer", "--approval", "auto", "--effort", "low")
+        out, _ = self.invoke(0, "config", "--project", "p")
+        self.assertEqual(
+            out.splitlines(),
+            [
+                "orchalyst settings for project p",
+                "  orchestrator  claude-code / opus / xhigh / bypass-permissions",
+                "  worker        codex / astra / max / bypass-permissions         "
+                "agent, model: this project",
+                "  reviewer      claude-code / opus / high / auto                 "
+                "effort: this project; approval: your defaults",
+                "  workers       by task, prefer astra                            this project",
+            ],
+        )
+
+    def test_a_change_is_saved_at_once_as_old_and_new(self):
+        out, err = self.invoke(0, "config", "--only", "opus", "--reviewer", "--effort", "high")
+        self.assertEqual(err, "")
+        self.assertEqual(
+            out.splitlines()[:6],
+            [
+                "orchalyst settings for all projects",
+                "  worker agent codex -> claude-code",
+                "  worker model astra -> opus",
+                "  reviewer effort max -> high",
+                "  workers by task -> only the configured worker",
+                "  saved",
+            ],
+        )
+        self.assertEqual(
+            self.stored(),
+            {
+                "version": 1,
+                "defaults": {
+                    "worker": {"agent": "claude-code", "model": "opus"},
+                    "reviewer": {"effort": "high"},
+                    "mode": "only",
+                    "prefer": "",
+                },
+                "projects": {},
+            },
+        )
+        out, _ = self.invoke(0, "config", "--project", "p", "--worker", "--effort", "low")
+        self.assertEqual(
+            out.splitlines()[:3],
+            ["orchalyst settings for project p", "  worker effort max -> low", "  saved"],
+        )
+        self.assertEqual(self.stored()["projects"], {"p": {"worker": {"effort": "low"}}})
+        out, _ = self.invoke(0, "config", "--project", "p", "--worker", "--reset")
+        self.assertIn("  worker effort low -> max", out.splitlines())
+        self.assertEqual(self.stored()["projects"], {})
+
+    def test_the_same_value_again_changes_nothing(self):
+        self.invoke(0, "config", "--worker", "--effort", "high")
+        before = (core.ROOT / "config.json").stat()
+        out, err = self.invoke(0, "config", "--worker", "--effort", "high")
+        self.assertIn("  no settings changes", out.splitlines())
+        self.assertNotIn("saved", out)
+        self.assertEqual(err, "")
+        after = (core.ROOT / "config.json").stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
+    def test_setting_the_current_value_is_still_saved(self):
+        # The project keeps Max even if the owner later lowers it for all projects.
+        out, _ = self.invoke(0, "config", "--project", "p", "--worker", "--effort", "max")
+        self.assertIn("  saved, with the same values", out.splitlines())
+        self.assertEqual(self.stored()["projects"], {"p": {"worker": {"effort": "max"}}})
+
+    def test_going_back_shows_the_worker_that_returns(self):
+        astra_again = ["  worker agent claude-code -> codex", "  worker model opus -> astra"]
+        only_ends = "  workers only the configured worker -> by task"
+        prefer_ends = "  workers by task, prefer opus -> by task"
+        for first, back, shown in (
+            ("--only opus", "--by-task", [*astra_again, only_ends, "  saved"]),
+            ("--prefer opus", "--by-task", [*astra_again, prefer_ends, "  saved"]),
+            ("--only opus", "--worker --reset", [*astra_again, only_ends, "  saved"]),
+            # Neither --only nor --prefer chose this worker, so --by-task keeps it.
+            ("--worker --model opus", "--by-task", ["  saved, with the same values"]),
+        ):
+            with self.subTest(first=first, back=back):
+                self.invoke(0, "config", "--reset")
+                self.invoke(0, "config", *first.split())
+                out, _ = self.invoke(0, "config", *back.split())
+                self.assertEqual(out.splitlines()[1:], shown)
+
+    def test_json_prints_the_resolved_settings_and_the_project(self):
+        out, err = self.invoke(0, "config", "--json")
+        self.assertEqual(err, "")
+        value = json.loads(out)
+        self.assertIsNone(value["project"])
+        self.assertEqual(
+            value["worker"],
+            {
+                "agent": "codex", "model": "astra", "effort": "max",
+                "approval": "bypass-permissions",
+            },
+        )
+        self.assertEqual((value["mode"], value["sources"]["mode"]), ("by-task", "built-in"))
+        self.assertFalse(core.ROOT.exists())
+        out, err = self.invoke(0, "config", "--project", "p", "--only", "opus", "--json")
+        self.assertEqual(err, "")
+        value = json.loads(out)
+        self.assertEqual(
+            set(value),
+            {"project", "orchestrator", "worker", "reviewer", "mode", "prefer", "sources"},
+        )
+        self.assertEqual((value["project"], value["mode"]), ("p", "only"))
+        self.assertEqual(value["sources"]["worker.model"], "project")
+        self.assertEqual(self.stored()["projects"]["p"]["mode"], "only")
+
+    def test_a_damaged_file_is_reported_and_kept(self):
+        file = core.ROOT / "config.json"
+        core.ROOT.mkdir()
+        file.write_text('{"version": 1, "defaults": {"worker": {"efort": "high"}}}')
+        damaged = file.read_bytes()
+        for args in ((), ("--only", "opus"), ("--reset",)):
+            with self.subTest(args=args):
+                out, err = self.invoke(3, "config", *args)
+                self.assertEqual(out, "")
+                self.assertIn('"efort"', err)
+                self.assertIn(str(file), err)
+                out, err = self.invoke(3, "config", *args, "--json")
+                self.assert_error(out, err, "runtime_error")
+        self.assertEqual(file.read_bytes(), damaged)
+        self.assertEqual(self.calls(), [])
