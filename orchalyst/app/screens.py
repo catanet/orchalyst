@@ -173,9 +173,11 @@ def detail(label, p, reviews):
         page.line("PROJECT DEFAULTS   /   " + p["profile"].upper(), "accent")
         for role, fields in p["defaults"].items():
             page.line(f"{role.title():14} {core.describe(fields)}")
-        if "settings" in p:
-            page.line("ORCHALYST SETTINGS", "accent")
+        page.line("ORCHALYST SETTINGS", "accent")
+        if label in ("local", "windows"):
             settings_lines(page, p["settings"])
+        else:
+            page.line("This host keeps its own settings. Run orchalyst there to see them.", "muted")
         page.line("ACTIVE COORDINATORS", "accent")
         for chat in p["sessions"]:
             page.line(f"{chat['id']}  {chat['status']}  {core.describe(chat['selection'])}")
@@ -200,23 +202,29 @@ def settings_lines(page, plain):
 
 def model_page():
     page = Page("Model routing")
+    s = settings.resolve(settings.load(core.ROOT))
     models, notes = core.Host().catalog()
     host_warnings(page, notes)
-    page.line("LOCAL BASELINE", "accent")
-    base = core.baseline(models)
-    for role in core.ROLES:
-        page.line(
-            role.title() + "   " + (core.describe(base[role]) if role in base else "Unavailable")
-        )
-    for tier in core.FAMILIES:
-        page.line(tier.upper(), "accent")
-        options = core.routes(models, tier)
-        for agent, mid, levels in options:
+    page.line("SETTINGS FOR ALL PROJECTS", "accent")
+    plain = settings.as_dict(s)
+    current = core.targets(models, s)
+    for role, target in current.items():
+        plain[role]["model"] = target.model
+    settings_lines(page, plain)
+    for role in settings.ALL_ROLES:
+        if role not in current:
+            page.line(core.unavailable(s, role) + ".", "warn")
+    choices = {tier: core.routes(models, tier, s) for tier in core.FAMILIES}
+    if s.mode == "only":
+        choices = {"every task": choices["complex"]}
+    for label, options in choices.items():
+        page.line(label.upper(), "accent")
+        for _, mid, levels in options:
             page.line(f"{mid}   {' / '.join(levels)}")
         if not options:
             page.line("No verified model available. Ask before delegating.", "warn")
     page.line(
-        "Project-specific restrictions still apply. Specialists require an explicit request.",
+        "A project's own settings and restrictions come first. Specialists require an explicit request.",
         "muted",
     )
     return page
