@@ -307,6 +307,33 @@ class OverviewTests(unittest.TestCase):
         )
 
 
+class ChangedValuesTests(unittest.TestCase):
+    def changed(self, config, change, pid=None):
+        edited = settings.edit(config, pid, change)
+        old, new = (settings.as_dict(settings.resolve(c, pid)) for c in (config, edited))
+        return settings.changed_values(old, new)
+
+    def test_each_changed_value_gets_a_line(self):
+        self.assertEqual(self.changed(EMPTY, Edit(only="opus")), [
+            "worker agent codex -> claude-code",
+            "worker model astra -> opus",
+            "workers by task -> only the configured worker",
+        ])
+        change = Edit(roles={"reviewer": {"approval": "auto"}, "worker": {"effort": "high"}})
+        self.assertEqual(self.changed(EMPTY, change, "p"), [
+            "worker effort max -> high",
+            "reviewer approval keep -> auto",
+        ])
+        config = settings.edit(EMPTY, None, Edit(prefer="astra"))
+        self.assertEqual(self.changed(config, Edit(by_task=True)), [
+            "workers by task, prefer astra -> by task",
+        ])
+
+    def test_a_value_that_resolves_the_same_is_left_out(self):
+        # Writing down a value that already applies changes the file, not the settings.
+        self.assertEqual(self.changed(EMPTY, Edit(roles={"worker": {"effort": "max"}})), [])
+
+
 class StateTests(unittest.TestCase):
     """Run in a state folder that does not exist yet."""
 
