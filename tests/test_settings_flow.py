@@ -129,20 +129,28 @@ class SettingsFlowTests(CliCase):
         self.assertIsNotNone(settings.load_applied(core.ROOT, "p"))
         self.invoke(0, "check", "p")
 
-    def test_a_damaged_applied_record_stops_setup_until_it_is_removed(self):
+    def test_a_damaged_applied_record_stops_setup_and_restore_until_it_is_removed(self):
+        original = self.daemon()
         self.invoke(0, "setup", "p", "--apply")
-        record, before = settings.load_applied(core.ROOT, "p"), self.daemon()
+        record, applied = settings.load_applied(core.ROOT, "p"), self.daemon()
+        (backup,) = core.ROOT.glob("backups/*.json")
         file = settings.applied_file(core.ROOT, "p")
-        file.write_text("{", encoding="utf-8")
-        for args in (("setup", "p"), ("setup", "p", "--apply")):
-            _, err = self.invoke(3, *args)
-            self.assertRegex(err, r"applied-\w+\.json is not valid JSON.*Remove it, then run setup")
-        self.assertEqual(self.daemon(), before)
-
-        file.unlink()
-        self.invoke(0, "setup", "p", "--apply")
-        self.assertEqual(settings.load_applied(core.ROOT, "p"), record)
-        self.invoke(0, "check", "p")
+        for command, state, kept in (
+            (("setup", "p"), applied, record),
+            (("restore", "p", str(backup)), original, None),
+        ):
+            with self.subTest(command=command[0]):
+                file.write_text("{", encoding="utf-8")
+                for args in (command, (*command, "--apply")):
+                    _, err = self.invoke(3, *args)
+                    self.assertRegex(
+                        err, r"applied-\w+\.json is not valid JSON.*Remove it, then try again\."
+                    )
+                self.assertEqual(self.daemon(), applied)
+                file.unlink()
+                self.invoke(0, *command, "--apply")
+                self.assertEqual(self.daemon(), state)
+                self.assertEqual(settings.load_applied(core.ROOT, "p"), kept)
 
     def test_settings_changed_after_the_preview_are_refused_as_stale(self):
         before = self.daemon()

@@ -474,6 +474,13 @@ class FileTests(StateTests):
                 self.assertIn(str(self.file), str(caught.exception))
                 self.assertEqual(self.file.read_text(encoding="utf-8"), text)
 
+    def test_the_advice_to_remove_the_file_says_what_the_defaults_allow(self):
+        self.put('{"version": 1, "defaults": {"worker": {"approvel": "default"}}}')
+        with self.assertRaisesRegex(
+            files.Issue, r"or remove it to use the built-in defaults, which turn on Bypass permissions\.$"
+        ):
+            settings.load(self.root)
+
     def test_a_hand_edited_file_may_leave_sections_out(self):
         self.put('\ufeff{"version": 1, "defaults": {"worker": {"effort": "high"}}}')
         config = settings.load(self.root)
@@ -565,7 +572,8 @@ class AppliedTests(StateTests):
                 with self.assertRaises(files.Issue) as caught:
                     settings.load_applied(self.root, "p")
                 self.assertIn(str(self.file), str(caught.exception))
-                self.assertRegex(str(caught.exception), r"\. Remove it, then run setup\.$")
+                # Setup and restore both read the record, so the advice has to fit either one.
+                self.assertRegex(str(caught.exception), r"\. Remove it, then try again\.$")
 
     @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
     def test_a_symbolic_link_is_refused(self):

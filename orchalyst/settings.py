@@ -171,7 +171,10 @@ def load(root: Path) -> dict:
         for pid, layer in config["projects"].items():
             check_layer(layer, f"projects.{pid}")
     except Issue as exc:
-        raise Issue(f"{exc} Correct {file}, or remove it to use the built-in defaults.") from None
+        raise Issue(
+            f"{exc} Correct {file}, or remove it to use the built-in defaults, which turn on "
+            "Bypass permissions."
+        ) from None
     return config
 
 
@@ -325,7 +328,7 @@ def load_applied(root: Path, pid: str) -> dict | None:
         if record is not None and not valid_applied(record, pid):
             raise Issue(f"{file} does not record settings applied to {pid}.")
     except Issue as exc:
-        raise Issue(f"{exc} Remove it, then run setup.") from None
+        raise Issue(f"{exc} Remove it, then try again.") from None
     return record
 
 
