@@ -13,6 +13,8 @@ from .core import FAMILIES, Issue, check, emit, inventory, setup, valid_project
 from .options import add_settings_options, read_change
 from .text import clean, print_line
 
+FAILURES = (Issue, OSError, ValueError, TypeError, KeyError, AttributeError)
+
 
 class UsageError(Exception):
     """Keep the command parser so text errors include the right synopsis."""
@@ -58,7 +60,7 @@ def main():
             parser.print_usage(sys.stderr)
             print_line(f"{parser.prog}: error:", message, file=sys.stderr)
         return 2
-    except (Issue, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+    except FAILURES as exc:
         message = str(exc) if isinstance(exc, Issue) else "Operation not verified."
         if "--json" in args:
             emit({"error": "runtime_error", "message": message})
@@ -102,7 +104,7 @@ def run(args_in):
         "config",
         help="Show or change what each role runs. A change is saved at once.",
         description="Show what each role runs, or save a change at once. A project changes only "
-        "when you run setup.",
+        "when you run setup, so config then names the ones that do not match yet.",
     )
     config.add_argument(
         "--project", metavar="ID",
@@ -188,6 +190,7 @@ def run_config(args, change: settings.Edit | None) -> int:
         print_line("  no settings changes")
     else:
         print_line("  saved" if lines else "  saved, with the same values")
+    name_projects(config, pid)
     return 0
 
 
@@ -196,3 +199,31 @@ def show_settings(plain):
     width = max(len(value) for _, value, _ in rows)
     for label, value, origin in rows:
         print_line(f"  {label:12}  {value:{width}}  {origin}".rstrip())
+
+
+def name_projects(config, pid):
+    """Name each enrolled project that setup would now change. The save stands if this fails."""
+    try:
+        h = core.Host()
+        models, _ = h.catalog()
+        rows = [{"id": pid}] if pid else h.get("project", "ls", "--json")["projects"] or []
+        ids = [row["id"] for row in rows]
+    except FAILURES as exc:
+        print_line("  projects not checked:", reason(exc))
+        return
+    for project in ids:
+        try:
+            p = h.project(project)
+            enrolled = core.rule_parts(p["config"].get("orchestratorRules", ""))[1]
+            if not enrolled and not pid:
+                continue
+            mode, _ = core.source_rules(p)
+            wanted = core.proposed(p, models, mode, settings.resolve(config, project))
+            if wanted != p["config"]:
+                print_line(f"  {project} does not match yet. Run: orchalyst setup {project}")
+        except FAILURES as exc:
+            print_line(f"  {project} not checked:", reason(exc))
+
+
+def reason(exc):
+    return str(exc) if isinstance(exc, Issue) else type(exc).__name__

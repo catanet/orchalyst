@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -1030,7 +1031,7 @@ class CliTests(CliCase):
 
 
 class ConfigTests(CliCase):
-    """orchalyst config: show the settings or save a change."""
+    """orchalyst config: show the settings, save a change and name the projects it leaves behind."""
 
     def stored(self):
         return json.loads((core.ROOT / "config.json").read_text(encoding="utf-8"))
@@ -1193,3 +1194,84 @@ class ConfigTests(CliCase):
                 self.assert_error(out, err, "runtime_error")
         self.assertEqual(file.read_bytes(), damaged)
         self.assertEqual(self.calls(), [])
+
+    def test_a_change_names_the_enrolled_projects_that_do_not_match_yet(self):
+        self.invoke(0, "setup", "p", "--apply")
+        self.state = json.loads(self.file.read_bytes())
+        self.state["projects"]["never-set-up"] = {"id": "never-set-up", "config": {}}
+        self.save()
+        before = self.file.read_bytes()
+        prior = len(self.calls())
+        out, err = self.invoke(0, "config", "--only", "opus")
+        self.assertEqual(err, "")
+        self.assertEqual(
+            out.splitlines()[-2:],
+            ["  saved", "  p does not match yet. Run: orchalyst setup p"],
+        )
+        self.assertEqual(self.file.read_bytes(), before)
+        for call in self.calls()[prior:]:
+            self.assertNotIn(call[:2], (["call", "project.configure"], ["session", "switch"]))
+        self.invoke(0, "setup", "p", "--apply")
+        out, _ = self.invoke(0, "config", "--only", "opus")
+        self.assertEqual(out.splitlines()[1:], ["  no settings changes"])
+
+    def test_a_projects_own_settings_shield_it_from_the_defaults(self):
+        out, _ = self.invoke(0, "config", "--project", "p", "--only", "astra")
+        # A named project is reported even before its first setup.
+        self.assertIn("  p does not match yet. Run: orchalyst setup p", out.splitlines())
+        self.invoke(0, "setup", "p", "--apply")
+        out, _ = self.invoke(0, "config", "--only", "opus")
+        self.assertIn("  worker model astra -> opus", out.splitlines())
+        self.assertNotIn("orchalyst setup", out)
+
+    def test_an_unreachable_orchestrator_leaves_the_save_standing(self):
+        for effort, change, reason in (
+            ("low", {"failure": "not running. secret"}, "project ls: not running (exit 1)"),
+            ("high", {"failure": "", "invalid": True}, "Invalid response for project ls"),
+            ("medium", {"invalid": False, "projects": {"p": {"secret": 1}}}, "KeyError"),
+        ):
+            with self.subTest(reason=reason):
+                self.state.update(change)
+                self.save()
+                out, err = self.invoke(0, "config", "--worker", "--effort", effort)
+                self.assertEqual(err, "")
+                self.assertEqual(
+                    out.splitlines()[-2:], ["  saved", "  projects not checked: " + reason]
+                )
+                self.assertEqual(self.stored()["defaults"], {"worker": {"effort": effort}})
+        with patch.dict(os.environ, {"PATH": ""}):
+            out, _ = self.invoke(0, "config", "--worker", "--reset")
+        self.assertIn("  projects not checked: Orchestrator CLI not found", out.splitlines())
+        self.assertEqual(self.stored()["defaults"], {})
+
+    def test_one_unreadable_project_does_not_hide_the_others(self):
+        self.invoke(0, "setup", "p", "--apply")
+        self.state = json.loads(self.file.read_bytes())
+        broken = {"id": HOSTILE, "config": {"orchestratorRules": core.START}}
+        # An ID that a shell could misread must never end up in the command to run.
+        odd = {"id": "x;id", "config": self.state["projects"]["p"]["config"]}
+        self.state["projects"] = {HOSTILE: broken, "x;id": odd, **self.state["projects"]}
+        self.save()
+        out, _ = self.invoke(0, "config", "--only", "opus")
+        self.assertIn("  demo]0;title[2J31mend not checked: Ambiguous policy markers", out)
+        self.assertIn("  x;id not checked: Project id needs manual quoting", out.splitlines())
+        self.assertIn("  p does not match yet. Run: orchalyst setup p", out.splitlines())
+        self.assertTrue(out.replace("\n", "").isprintable())
+
+    def test_a_model_that_is_not_offered_is_saved_and_reported(self):
+        self.invoke(0, "setup", "p", "--apply")
+        out, _ = self.invoke(0, "config", "--worker", "--model", "gpt-9.9-astra")
+        self.assertIn("  saved", out.splitlines())
+        self.assertIn(
+            "  p not checked: worker: codex does not offer gpt-9.9-astra at max", out
+        )
+
+    def test_the_command_in_the_bypass_note_works_as_printed(self):
+        out, _ = self.invoke(0, "setup", "p")
+        self.assertIn("  worker approval auto -> bypass-permissions", out.splitlines())
+        command = re.search(r"orchalyst (config .*)", out)
+        assert command, out
+        out, _ = self.invoke(0, *command[1].split())
+        self.assertIn("  worker approval bypass-permissions -> default", out.splitlines())
+        out, _ = self.invoke(0, "setup", "p")
+        self.assertNotIn("bypass-permissions", out)
