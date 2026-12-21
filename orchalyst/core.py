@@ -972,6 +972,15 @@ def changes(old, new):
     return result
 
 
+def override_lines(previous, config, pid):
+    """What setup's options change in the project's own settings."""
+    if config == previous:
+        return []
+    old, new = (settings.as_dict(settings.resolve(c, pid)) for c in (previous, config))
+    lines = settings.changed_values(old, new) or ["with the same values"]
+    return ["override " + line for line in lines]
+
+
 def bypass_note(pid, s, old, new):
     """Say what a change to Bypass means, whether it is the built-in default, and how to change it."""
     bypass = "bypass-permissions"
@@ -1611,13 +1620,17 @@ def run_setup(args):
     target = None
     before = None
     touches_chat = args.align_idle
+    previous = config = {}  # The settings file as read, and as this apply would leave it.
     s = None
     keys = MANAGED
     if args.action == "restore":
         mode = "restore"
         new, target, touches_chat, keys = restore_plan(p, live, args, pending_sync)
     else:
-        s = settings.resolve(settings.load(ROOT), pid)
+        previous = settings.load(ROOT)
+        change = getattr(args, "change", None)
+        config = settings.edit(previous, pid, change) if change else previous
+        s = settings.resolve(config, pid)
         mode, reasons = source_rules(p)
         models, warnings = h.catalog()
         for msg in warnings + reasons:
@@ -1629,13 +1642,18 @@ def run_setup(args):
             if identity(live) != goal:
                 target = goal
 
+    def save_override():
+        if config != previous:
+            settings.save(ROOT, config, previous)
+            print_line("  override saved in", ROOT / settings.CONFIG)
+
     print_line(pid, mode, "APPLY" if args.apply else "DRY RUN")
     if waiting:
         if problem and args.apply and touches_chat:
             raise problem
         print_line("  note:", problem or pending_message(pid))
         if args.apply and touches_chat:
-            if old != new:
+            if old != new or config != previous:
                 print_line(
                     "  Project settings not saved yet. Waiting for the chat switch to become visible."
                 )
@@ -1649,6 +1667,9 @@ def run_setup(args):
         print_line("  Project requires inherited choices, so adaptive worker overrides are excluded.")
     if mode == "relay":
         print_line("  Relay-only project. Delegation stays with the parent.")
+    if s:
+        for line in override_lines(previous, config, pid):
+            print_line("  " + line)
     for line in changes(old, new):
         print_line("  " + line)
     note = "Restore never changes config.json, so check can flag this project against your settings."
@@ -1671,11 +1692,13 @@ def run_setup(args):
         raise Issue("Settings or session changed. Open a new preview.")
     if not args.apply:
         args.preview_id = signature
-    args.changed = old != new or bool(target)
+    args.changed = old != new or bool(target) or config != previous
     if old == new and not target:
-        if args.apply and marker and pending and not waiting:
-            remove_pending(marker, pending)
-        print_line("  no settings changes")
+        if args.apply:
+            save_override()
+            if marker and pending and not waiting:
+                remove_pending(marker, pending)
+        print_line("  no settings changes" if config == previous else "  no changes to the project")
         return int(deferred or (args.apply and waiting))
     if old != new:
         settings_payload(h, p, new)
@@ -1687,13 +1710,15 @@ def run_setup(args):
     # Verify settings first unless the switch could overwrite a different
     # intended default (e.g. restoring a project that had no saved model).
     switch_first = target and saved(new, "orchestrator")[:2] != target[:2]
+    if not switch_first and before and target and old != new:
+        try:
+            eligible_chat(h, p, before["id"], target, before["selection"])
+        except ChatBusy:
+            print_line("  settings unchanged. Idle chat deferred (busy).")
+            return 1
+    # Saved before the first Orchestrator write, so a failed one needs only the same command again.
+    save_override()
     if not switch_first:
-        if before and target and old != new:
-            try:
-                eligible_chat(h, p, before["id"], target, before["selection"])
-            except ChatBusy:
-                print_line("  settings unchanged. Idle chat deferred (busy).")
-                return 1
         write_config(h, p, new)
     if target and before and marker:
         prior = old if switch_first else new

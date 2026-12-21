@@ -671,6 +671,144 @@ class SettingsTests(Case):
         self.assertEqual(notes(), [])
 
 
+class OverrideTests(Case):
+    """Setup with settings options: the project's override is previewed, then saved with it."""
+
+    def saved(self):
+        return settings.load(core.ROOT)["projects"].get("p")
+
+    def test_a_preview_shows_the_override_and_saves_nothing(self):
+        self.args.apply = False
+        self.args.change = Edit(only="opus", roles={"worker": {"effort": "high"}})
+        self.assertEqual(core.setup(self.args), 0)
+        lines = [line.strip() for line in self.output.getvalue().splitlines()]
+        start = lines.index("override worker agent codex -> claude-code")
+        self.assertEqual(lines[start : start + 4], [
+            "override worker agent codex -> claude-code",
+            "override worker model astra -> opus",
+            "override worker effort max -> high",
+            "override workers by task -> only the configured worker",
+        ])
+        self.assertIn("worker unset/unset/unset -> claude-code/claude-opus-5-5/high", lines)
+        self.assertTrue(self.args.changed)
+        self.assert_original()
+        self.assertEqual(written(core.ROOT), [])
+
+    def test_the_override_is_saved_after_the_backup_and_before_the_first_write(self):
+        steps = []
+
+        def note(name, function):
+            def call(*args, **kwargs):
+                if args[0] != "project.get" and args[0] != "session.get":
+                    steps.append(name)
+                return function(*args, **kwargs)
+
+            return call
+
+        def apply():
+            with (
+                patch.object(core, "snapshot", side_effect=note("backup", core.snapshot)),
+                patch.object(settings, "save", side_effect=note("override", settings.save)),
+                patch.object(self.h, "call", side_effect=note("configure", self.h.call)),
+                patch.object(self.h, "cli", side_effect=note("switch", self.h.cli)),
+            ):
+                self.assertEqual(core.setup(self.args), 0)
+
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        apply()
+        self.assertEqual(steps, ["backup", "override", "configure", "switch"])
+        self.assertEqual(self.saved(), {"worker": {"effort": "high"}})
+        self.assertEqual(core.saved(self.h.p["config"], "worker")[2], "high")
+        # A saved alias stays, so the chat's exact model has to be switched first.
+        steps.clear()
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        self.h.p["config"]["orchestrator"]["agentConfig"]["model"] = "opus"
+        self.h.live["model"] = "claude-opus-5-4"
+        self.args.change = Edit(roles={"worker": {"effort": "xhigh"}})
+        with patch.object(self.h, "catalog", return_value=(models, [])):
+            apply()
+        self.assertEqual(steps, ["backup", "override", "switch", "configure"])
+        self.assertEqual(self.saved(), {"worker": {"effort": "xhigh"}})
+
+    def test_a_failed_write_is_retried_with_the_saved_override(self):
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        call = self.h.call
+
+        def fail(action, **kw):
+            if action == "project.configure":
+                raise core.Issue("CONFIG_CONFLICT")
+            return call(action, **kw)
+
+        with (
+            patch.object(self.h, "call", side_effect=fail),
+            self.assertRaisesRegex(core.Issue, "not written"),
+        ):
+            core.setup(self.args)
+        self.assert_original()
+        self.assertEqual(self.saved(), {"worker": {"effort": "high"}})
+        self.args.change = None
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(core.saved(self.h.p["config"], "worker")[2], "high")
+
+    def test_an_apply_held_back_by_the_chat_saves_no_override(self):
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        with (
+            patch.object(core, "snapshot", side_effect=lambda *a: self.h.live.update(status="working")),
+            patch.object(self.h, "cli") as switch,
+        ):
+            self.assertEqual(core.setup(self.args), 1)
+        switch.assert_not_called()
+        self.assertIsNone(self.saved())
+        self.h.live["status"] = "idle"
+        with patch.object(self.h, "cli"):
+            self.assertEqual(core.setup(self.args), 1)
+        # That switch is still pending, so the next change waits for it.
+        self.args.change = Edit(roles={"worker": {"effort": "low"}})
+        self.assertEqual(core.setup(self.args), 1)
+        self.assertIn("Project settings not saved yet", self.output.getvalue())
+        self.assertEqual(self.saved(), {"worker": {"effort": "high"}})
+
+    def test_a_refused_setup_saves_no_override(self):
+        for change, reason in (
+            (Edit(roles={"worker": {"model": "gpt-6.9-astra"}}), "worker: codex does not offer"),
+            (Edit(roles={"reviewer": {"agent": "codex", "model": "opus"}}), "opus"),
+        ):
+            self.args.change = change
+            with self.subTest(reason=reason), self.assertRaisesRegex(core.Issue, reason):
+                core.setup(self.args)
+        self.assert_original()
+        self.assertEqual(written(core.ROOT), [])
+
+    def test_an_override_that_changes_nothing_in_the_project_is_still_saved(self):
+        self.assertEqual(core.setup(self.args), 0)
+        ready = self.h.project("p")
+        backups = len(list(core.ROOT.glob("backups/*")))
+        for change, layer, line in (
+            (
+                Edit(roles={"worker": {"approval": "keep"}}), {"worker": {"approval": "keep"}},
+                "override worker approval bypass-permissions -> keep",
+            ),
+            (
+                Edit(reset=("all",), roles={"worker": {"effort": "max"}}), {"worker": {"effort": "max"}},
+                "override worker approval keep -> bypass-permissions",
+            ),
+            (Edit(reset=("all",)), None, "override with the same values"),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, self.preview(change=change))
+                self.assertNotEqual(self.saved(), layer)
+                self.args.change = change
+                with patch.object(self.h, "cli") as switch:
+                    self.assertEqual(core.setup(self.args), 0)
+                switch.assert_not_called()
+                self.assertTrue(self.args.changed)
+                self.assertIn("  no changes to the project\n", self.output.getvalue())
+                self.assertEqual(self.saved(), layer)
+        self.assertEqual(self.h.p, ready)
+        self.assertEqual(len(list(core.ROOT.glob("backups/*"))), backups)
+
+
 class BackupTests(Case):
     """Restoring backups made by this version, and those made by 1.0 for its six fields."""
 
