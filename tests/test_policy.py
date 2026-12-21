@@ -10,7 +10,8 @@ from orchalyst import core as op
 
 
 def catalog():
-    return {
+    """Models as Host.catalog() returns them: the newest of each family, then each exact ID."""
+    newest = {
         f: {"id": m, "efforts": ["low", "medium", "high", "xhigh", "max"], "agent": op.AGENTS[f]}
         for f, m in zip(
             ["astra", "opus", "sol", "sonnet", "terra", "haiku"],
@@ -24,6 +25,7 @@ def catalog():
             ],
         )
     }
+    return {**newest, **{m["id"]: m for m in newest.values()}}
 
 
 class Fixture:

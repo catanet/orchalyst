@@ -227,6 +227,7 @@ class Host:
         return [dict(s, role=s.get("kind")) for s in rows if not s.get("isTerminated")]
 
     def catalog(self):
+        """Every offered model by its exact ID, plus the newest of each family by its name."""
         models = {}
         aliases = {}
         notes = []
@@ -247,16 +248,20 @@ class Host:
                         )
                         if match:
                             aliases["opus"] = tuple(map(int, match[1].split(".")))
-                    family, version = parse_model(m.get("id", ""))
-                    if family is None or AGENTS.get(family) != agent:
+                    mid = m.get("id")
+                    if not isinstance(mid, str) or mid in AGENTS:
+                        continue  # A bare family name is an alias, not one model.
+                    family, version = parse_model(mid)
+                    if family and AGENTS[family] != agent:
                         continue
-                    if family not in models or version > models[family]["version"]:
-                        models[family] = {
-                            "id": m["id"],
-                            "version": version,
-                            "efforts": m.get("efforts") or [],
-                            "agent": agent,
-                        }
+                    models[mid] = {
+                        "id": mid,
+                        "version": version,
+                        "efforts": m.get("efforts") or [],
+                        "agent": agent,
+                    }
+                    if family and (family not in models or version > models[family]["version"]):
+                        models[family] = models[mid]
             except Issue as e:
                 if "GRANT_REFUSED" in str(e):
                     raise
@@ -664,7 +669,7 @@ def inventory_host(h, history=False):
     models, notes = h.catalog()
     out["warnings"].extend(notes)
     ss = h.sessions()
-    out["catalog"] = {f: m["id"] for f, m in models.items()}
+    out["catalog"] = {family: models[family]["id"] for family in AGENTS if family in models}
     for entry in projects:
         pid = entry["id"]
         try:

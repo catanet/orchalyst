@@ -46,9 +46,33 @@ class CatalogTests(unittest.TestCase):
             {"id": "claude-opus-5-5"},
         ]
         models = self.models(rows)
-        self.assertEqual(list(models), ["opus"])
+        self.assertEqual(set(models), {"opus", "claude-opus-5-5"})
         self.assertEqual(models["opus"]["id"], "claude-opus-5-5")
         self.assertNotIn("verifiedAlias", models["opus"])
+
+    def test_every_offered_model_is_kept_by_its_exact_id(self):
+        # A pin can name an older version, a variant or a model outside the known families.
+        rows = [
+            {"id": "claude-opus-5-4", "efforts": ["high"]},
+            {"id": "claude-opus-5-5", "efforts": ["high", "max"]},
+            {"id": "claude-opus-5-5[1m]", "efforts": ["max"]},
+            {"id": "claude-fable-5-2", "efforts": ["max"]},
+            {"id": "opus", "label": "Opus 5.5", "efforts": ["high"]},
+            {"id": "sonnet", "label": "Sonnet 5.5"},
+            {"id": "claude-opus-5-3", "hidden": True},
+            {"id": "gpt-6.3-astra"},
+            {"id": None},
+            {},
+        ]
+        models = self.models(rows)
+        self.assertEqual(
+            {name: m["id"] for name, m in models.items()},
+            {"opus": "claude-opus-5-5", **{row["id"]: row["id"] for row in rows[:4]}},
+        )
+        self.assertEqual(models["claude-opus-5-4"]["efforts"], ["high"])
+        self.assertEqual(models["claude-fable-5-2"]["agent"], "claude-code")
+        self.assertEqual(models["opus"]["efforts"], ["high", "max"])
+        self.assertEqual(models["opus"]["verifiedAlias"], "opus")
 
     def test_grant_refusal_propagates(self):
         host = ssh_host(ssh="demo")
@@ -239,6 +263,8 @@ class HostTests(unittest.TestCase):
             result = core.inventory_host(h)
         self.assertEqual(result["projects"][0]["active_workers"], 1)
         self.assertEqual(result["warnings"], [])
+        # The summary names the newest version of each family, not every offered model.
+        self.assertEqual(result["catalog"].keys(), core.AGENTS.keys())
 
     def test_timeouts_are_redacted(self):
         with (
