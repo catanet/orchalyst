@@ -282,6 +282,18 @@ def overview(plain: dict) -> list[tuple[str, str, str]]:
     return [*rows, ("workers", chosen, places.get(sources["mode"], ""))]
 
 
+def changed_values(old: dict, new: dict) -> list[str]:
+    """What differs between two as_dict() results, one `value before -> after` line each."""
+    pairs = [
+        (f"{role} {key}", old[role][key], new[role][key])
+        for role in ALL_ROLES
+        for key in FIELDS
+    ]
+    # The last overview row says how workers are chosen, from the mode and the preference.
+    pairs.append(("workers", overview(old)[-1][1], overview(new)[-1][1]))
+    return [f"{label} {before} -> {after}" for label, before, after in pairs if before != after]
+
+
 def applied_file(root, pid):
     return root / ("applied-" + hashlib.sha256(pid.encode("utf-8")).hexdigest() + ".json")
 

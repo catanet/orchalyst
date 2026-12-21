@@ -244,6 +244,43 @@ class ScreenTests(unittest.TestCase):
             ("Project settings saved and verified.", ""),
         ])
 
+    def test_a_change_to_bypass_is_a_warning_from_preview_to_receipt(self):
+        def setup(args, buf, *, on_start=None):
+            buf.write(
+                f"p adaptive {'APPLY' if args.apply else 'DRY RUN'}\n"
+                "  orchestrator approval bypass-permissions -> default\n"
+                "  worker approval auto -> bypass-permissions\n"
+            )
+            args.changed = True
+            return 0
+
+        with patch.object(screens, "setup_output", side_effect=setup):
+            preview = screens.preview("p")
+            confirm = screens.open_page(preview.items[-1])
+            receipt = screens.open_page(confirm.items[-1])
+        for page in (preview, confirm, receipt):
+            with self.subTest(page.title):
+                self.assertIn(("WARNING: worker approval auto -> bypass-permissions", "warn"), page.lines)
+                self.assertIn(("orchestrator approval bypass-permissions -> default", ""), page.lines)
+
+    def test_withheld_receipt_leaves_out_approval_and_reviewer_changes(self):
+        def setup(args, buf, *, on_start=None):
+            buf.write(
+                "p adaptive APPLY\n"
+                "  worker approval auto -> bypass-permissions\n"
+                "  reviewer codex / gpt-6.3-astra / high -> claude-code / claude-opus-5-6 / max\n"
+                "  settings unchanged. Idle chat deferred (busy).\n"
+            )
+            return 1
+
+        args = Namespace(project="p", action="setup", apply=False)
+        with patch.object(screens, "setup_output", side_effect=setup):
+            receipt = screens.apply(args)
+        self.assertEqual(receipt.lines, [
+            ("Proposed changes not applied. Project settings are unchanged.", "warn"),
+            ("Settings unchanged. Idle chat deferred (busy).", "warn"),
+        ])
+
 
 class DetailTests(unittest.TestCase):
     def inspected(self, config):

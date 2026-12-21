@@ -277,21 +277,24 @@ def setup_output(args, buf, *, on_start=None):
             return core.setup(args)
 
 
-def change_line(line):
+def change_line(line: str) -> tuple[str, str]:
     key, _, value = line.partition(" = ")
     if key in REVIEW_LABELS and value in ("True", "False"):
         if value == "True":
             return f"WARNING: {REVIEW_LABELS[key]}: on", "warn"
         return f"{REVIEW_LABELS[key]}: off", ""
+    role, _, change = line.partition(" approval ")
+    if role in settings.ALL_ROLES and change.endswith(" -> bypass-permissions"):
+        return "WARNING: " + line, "warn"
     if line.startswith("idle chat "):
         return "Switch " + line, "warn"
     return RULE_LABELS.get(line, line), ""
 
 
 def planned_setting(line: str) -> bool:
-    """Match the engine's planned settings rows: role defaults and managed keys."""
+    """Match the engine's planned settings rows: role settings and managed keys."""
     head, _, rest = line.partition(" ")
-    if head in core.ROLES:
+    if head in settings.ALL_ROLES:
         return " -> " in rest
     return head in core.MANAGED and (rest == "updated" or rest.startswith("= "))
 

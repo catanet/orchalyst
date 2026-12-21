@@ -11,7 +11,7 @@ from threading import Event, current_thread
 from unittest.mock import patch
 
 import tests  # noqa: F401 - installs the suite guard before application imports
-from orchalyst import core
+from orchalyst import __version__, core
 from orchalyst.app import launcher, screens
 
 launcher.load_vendor()
@@ -70,6 +70,10 @@ class CaptureTests(unittest.TestCase):
                 referenced = set(re.findall(r"url\(#([^)]+)\)", svg))
                 self.assertIn("orch-line-0", referenced)
                 self.assertEqual(referenced - set(re.findall(r'\bid="([^"]+)"', svg)), set())
+
+    def test_the_committed_home_screen_shows_the_current_version(self):
+        committed = (capture_app.ROOT / ".github/assets/terminal.svg").read_text(encoding="utf-8")
+        self.assertIn(f"v{__version__}", committed)
 
 
 class ReadTests(unittest.IsolatedAsyncioTestCase):
