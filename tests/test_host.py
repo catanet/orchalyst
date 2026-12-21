@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from tests.helpers import SYMLINKS, ssh_host, temp_env
 from orchalyst import core
+from orchalyst.settings import BUILT_IN
 from tests.test_policy import Fixture
 
 
@@ -23,7 +24,7 @@ class CatalogTests(unittest.TestCase):
             return host.catalog()[0]
 
     def test_only_unsuffixed_models_in_either_order(self):
-        base = {"id": "claude-opus-5-5", "efforts": ["high"]}
+        base = {"id": "claude-opus-5-5", "efforts": ["xhigh"]}
         alias = {"id": "opus", "label": "Claude Opus 5.5"}
         for suffix in ("[1m]", "[thinking]"):
             variant = dict(base, id=base["id"] + suffix)
@@ -31,7 +32,8 @@ class CatalogTests(unittest.TestCase):
             for pair in ([variant, base], [base, variant]):
                 with self.subTest(suffix=suffix, first=pair[0]["id"]):
                     models = self.models([*pair, later, alias])
-                    self.assertEqual(core.baseline(models)["orchestrator"][1], base["id"])
+                    target = core.targets(models, BUILT_IN)["orchestrator"]
+                    self.assertEqual(target.model, base["id"])
                     self.assertEqual(models["opus"]["verifiedAlias"], "opus")
             self.assertNotIn("opus", self.models([variant, alias]))
             models = self.models([base, later, dict(alias, label="Opus 6")])
@@ -46,9 +48,33 @@ class CatalogTests(unittest.TestCase):
             {"id": "claude-opus-5-5"},
         ]
         models = self.models(rows)
-        self.assertEqual(list(models), ["opus"])
+        self.assertEqual(set(models), {"opus", "claude-opus-5-5"})
         self.assertEqual(models["opus"]["id"], "claude-opus-5-5")
         self.assertNotIn("verifiedAlias", models["opus"])
+
+    def test_every_offered_model_is_kept_by_its_exact_id(self):
+        # A pin can name an older version, a variant or a model outside the known families.
+        rows = [
+            {"id": "claude-opus-5-4", "efforts": ["high"]},
+            {"id": "claude-opus-5-5", "efforts": ["high", "max"]},
+            {"id": "claude-opus-5-5[1m]", "efforts": ["max"]},
+            {"id": "claude-fable-5-2", "efforts": ["max"]},
+            {"id": "opus", "label": "Opus 5.5", "efforts": ["high"]},
+            {"id": "sonnet", "label": "Sonnet 5.5"},
+            {"id": "claude-opus-5-3", "hidden": True},
+            {"id": "gpt-6.3-astra"},
+            {"id": None},
+            {},
+        ]
+        models = self.models(rows)
+        self.assertEqual(
+            {name: m["id"] for name, m in models.items()},
+            {"opus": "claude-opus-5-5", **{row["id"]: row["id"] for row in rows[:4]}},
+        )
+        self.assertEqual(models["claude-opus-5-4"]["efforts"], ["high"])
+        self.assertEqual(models["claude-fable-5-2"]["agent"], "claude-code")
+        self.assertEqual(models["opus"]["efforts"], ["high", "max"])
+        self.assertEqual(models["opus"]["verifiedAlias"], "opus")
 
     def test_grant_refusal_propagates(self):
         host = ssh_host(ssh="demo")
@@ -239,6 +265,8 @@ class HostTests(unittest.TestCase):
             result = core.inventory_host(h)
         self.assertEqual(result["projects"][0]["active_workers"], 1)
         self.assertEqual(result["warnings"], [])
+        # The summary names the newest version of each family, not every offered model.
+        self.assertEqual(result["catalog"].keys(), core.AGENTS.keys())
 
     def test_timeouts_are_redacted(self):
         with (
@@ -268,7 +296,11 @@ class InstructionTests(unittest.TestCase):
             )
             mode, notes = core.source_rules(p)
             self.assertEqual(mode, "relay")
-            self.assertIn("role-specific", str(notes))
+            self.assertIn(
+                "HOW-WE-WORK.md has role-specific model choices. "
+                "The orchalyst settings take precedence on agent, model, effort and approval.",
+                notes,
+            )
             p["config"]["orchestratorRulesFile"] = "../outside"
             with self.assertRaisesRegex(core.Issue, "orchestratorRulesFile"):
                 core.source_rules(p)

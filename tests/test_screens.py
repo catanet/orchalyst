@@ -18,6 +18,11 @@ from orchalyst.settings import Edit
 
 
 class ScreenTests(unittest.TestCase):
+    BYPASS = (
+        "Bypass permissions lets agents act without asking you. It is orchalyst's built-in default. "
+        "To change it: orchalyst config --worker --approval default"
+    )
+
     def test_alignment_and_changes_are_carried_into_confirmation(self):
         fixture = Fixture()
         with patch.object(core, "Host", return_value=fixture):
@@ -250,6 +255,7 @@ class ScreenTests(unittest.TestCase):
                 f"p adaptive {'APPLY' if args.apply else 'DRY RUN'}\n"
                 "  orchestrator approval bypass-permissions -> default\n"
                 "  worker approval auto -> bypass-permissions\n"
+                f"  note: {self.BYPASS}\n"
             )
             args.changed = True
             return 0
@@ -262,13 +268,15 @@ class ScreenTests(unittest.TestCase):
             with self.subTest(page.title):
                 self.assertIn(("WARNING: worker approval auto -> bypass-permissions", "warn"), page.lines)
                 self.assertIn(("orchestrator approval bypass-permissions -> default", ""), page.lines)
+                self.assertIn((self.BYPASS, "warn"), page.lines)
 
     def test_withheld_receipt_leaves_out_approval_and_reviewer_changes(self):
         def setup(args, buf, *, on_start=None):
             buf.write(
                 "p adaptive APPLY\n"
                 "  worker approval auto -> bypass-permissions\n"
-                "  reviewer codex / gpt-6.3-astra / high -> claude-code / claude-opus-5-6 / max\n"
+                f"  note: {self.BYPASS}\n"
+                "  reviewer codex/gpt-6.3-astra/high -> claude-code/claude-opus-5-6/max\n"
                 "  settings unchanged. Idle chat deferred (busy).\n"
             )
             return 1

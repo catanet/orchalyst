@@ -26,6 +26,8 @@ RULE_LABELS = {
     "orchestratorRules updated": "Orchestrator instructions: managed block updated",
     "agentRules updated": "Worker instructions: managed block updated",
 }
+# How the engine's explanation of a change to bypass-permissions starts.
+BYPASS_NOTE = "note: Bypass permissions "
 # Engine result lines after an apply, shown in its own words. Exit 1 can mean the
 # settings were saved with the chat left alone, or withheld until a pending switch lands.
 RESULT_LABELS = {"verified complete project config": "Project settings saved and verified."}
@@ -286,13 +288,17 @@ def change_line(line: str) -> tuple[str, str]:
     role, _, change = line.partition(" approval ")
     if role in settings.ALL_ROLES and change.endswith(" -> bypass-permissions"):
         return "WARNING: " + line, "warn"
+    if line.startswith(BYPASS_NOTE):
+        return line.removeprefix("note: "), "warn"
     if line.startswith("idle chat "):
         return "Switch " + line, "warn"
     return RULE_LABELS.get(line, line), ""
 
 
 def planned_setting(line: str) -> bool:
-    """Match the engine's planned settings rows: role settings and managed keys."""
+    """Match the engine's planned settings rows: role settings, managed keys and the Bypass note."""
+    if line.startswith(BYPASS_NOTE):
+        return True
     head, _, rest = line.partition(" ")
     if head in settings.ALL_ROLES:
         return " -> " in rest
