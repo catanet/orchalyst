@@ -629,6 +629,12 @@ class RecoveryTests(Case):
 class SettingsTests(Case):
     """Setup follows config.json, and says so plainly when that loosens an approval."""
 
+    def test_the_running_chat_is_switched_to_the_configured_coordinator(self):
+        self.configure(Edit(roles={"orchestrator": {"model": "sonnet", "effort": "max"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(core.identity(self.h.live), ("claude-code", "claude-sonnet-5-5", "max"))
+        self.assertEqual(core.saved(self.h.p["config"], "orchestrator"), core.identity(self.h.live))
+
     def test_settings_changed_after_the_preview_are_refused(self):
         for role in core.ROLES:
             spec = self.h.p["config"].setdefault(role, {})
@@ -812,7 +818,6 @@ class OverrideTests(Case):
                 self.assertEqual(self.saved(), layer)
         self.assertEqual(self.h.p, ready)
         self.assertEqual(len(list(core.ROOT.glob("backups/*"))), backups)
-
 
 
 class AppliedRecordTests(Case):
@@ -1084,6 +1089,18 @@ class BackupTests(Case):
         self.assertEqual(self.restore(source), 0)
         self.assert_original()
         self.assertFalse(marker.exists())
+
+    def test_a_switch_left_pending_while_undoing_1_0_proves_its_sync(self):
+        before, after = self.selection, ("claude-code", "claude-opus-5-5", "high")
+        source = self.set_up_by_1_0({"id": "p-1", "selection": before}, after)
+        self.h.live.update(model=after[1], effort=after[2])
+        with patch.object(self.h, "cli") as switch:
+            self.assertEqual(self.restore(source), 1)
+        # It lands later, and the daemon then saves the chat's model as the project's too.
+        self.h.cli(*switch.call_args.args)
+        self.assertEqual(core.identity(self.h.live), before)
+        self.assertEqual(self.restore(source), 0)
+        self.assert_original()
 
     def test_new_fields_are_checked_before_a_restore_is_planned(self):
         self.assertEqual(core.setup(self.args), 0)

@@ -604,6 +604,14 @@ class CheckTests(unittest.TestCase):
         del self.m["opus"]["verifiedAlias"]
         self.assertFlagged("orchestrator: claude-code/opus/xhigh -> ", "p-1: claude-code/opus/xhigh -> ")
 
+    def test_a_coordinator_on_another_family_does_not_keep_the_alias(self):
+        self.config["orchestrator"]["agentConfig"]["model"] = "opus"
+        self.assertFlagged(
+            "orchestrator: claude-code/opus/xhigh -> claude-code/claude-sonnet-5-5/xhigh",
+            "p-1: claude-code/opus/xhigh -> claude-code/claude-sonnet-5-5/xhigh",
+            s=configured(orchestrator={"model": "sonnet"}), live_model="opus",
+        )
+
     def test_the_alias_never_stands_for_a_worker_or_a_reviewer(self):
         self.config["worker"] = role_config("claude-code", "opus", "max", "bypass-permissions")
         self.config["reviewers"][0]["agentConfig"]["model"] = "opus"
