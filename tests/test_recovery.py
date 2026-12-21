@@ -12,10 +12,13 @@ from unittest.mock import patch
 
 from tests.helpers import SYMLINKS, temp_env, written
 from orchalyst import core
+from orchalyst.settings import BUILT_IN
 from tests.test_policy import Fixture, catalog
 
 
-class RecoveryTests(unittest.TestCase):
+class Case(unittest.TestCase):
+    """One synthetic project and its chat, in a throwaway home."""
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -23,8 +26,8 @@ class RecoveryTests(unittest.TestCase):
         self.h = Fixture()
         self.original = self.h.project("p")
         self.selection = core.identity(self.h.live)
-        self.desired = core.proposed(self.original, catalog(), "adaptive")
-        self.goal = core.baseline(catalog())["orchestrator"]
+        self.desired = core.proposed(self.original, catalog(), "adaptive", BUILT_IN)
+        self.goal = core.selection(core.targets(catalog(), BUILT_IN)["orchestrator"])
         self.args = argparse.Namespace(project="p", action="setup", apply=True, align_idle=True)
         self.output = stack.enter_context(redirect_stdout(io.StringIO()))
         stack.enter_context(patch.object(core, "Host", return_value=self.h))
@@ -44,6 +47,8 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.h.p, self.original)
         self.assertEqual(core.identity(self.h.live), self.selection)
 
+
+class RecoveryTests(Case):
     def test_snapshot_failure_prevents_both_writes(self):
         with patch.object(core, "snapshot", side_effect=OSError), self.assertRaises(OSError):
             core.setup(self.args)
@@ -244,7 +249,7 @@ class RecoveryTests(unittest.TestCase):
         with patch.object(self.h, "cli") as switch, patch.object(core.time, "sleep") as pause:
             self.assertEqual(core.setup(self.args), 1)
         switch.assert_called_once_with(
-            "session", "switch", "p-1", "--model", self.goal[1], "--effort", "high"
+            "session", "switch", "p-1", "--model", self.goal[1], "--effort", self.goal[2]
         )
         pause.assert_not_called()
         self.assertIn("Chat switch pending or unconfirmed", self.output.getvalue())
@@ -252,7 +257,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotIn("verified idle chat", self.output.getvalue())
         self.assertEqual(self.h.p["config"], self.desired)
         self.assertEqual(core.identity(self.h.live), self.selection)
-        self.h.live.update(model=self.goal[1], effort="high")
+        self.h.live.update(model=self.goal[1], effort=self.goal[2])
         self.assertEqual(self.restore(), 0)
         self.assert_original()
 
@@ -463,7 +468,7 @@ class RecoveryTests(unittest.TestCase):
         self.h.live["model"] = self.goal[1]
         with patch.object(self.h, "cli") as switch:
             core.align(self.h, self.original, "p-1", self.goal)
-            switch.assert_called_once_with("session", "switch", "p-1", "--effort", "high")
+            switch.assert_called_once_with("session", "switch", "p-1", "--effort", self.goal[2])
             self.h.live["effort"] = self.goal[2]
             core.align(self.h, self.original, "p-1", self.goal)
             self.assertEqual(switch.call_count, 1)
@@ -534,7 +539,7 @@ class RecoveryTests(unittest.TestCase):
         source = self.backup()
         with patch.object(self.h, "cli"):
             self.assertEqual(self.restore(source), 1)
-        self.h.live.update(model="opus", effort="xhigh")
+        self.h.live.update(model=self.selection[1], effort=self.selection[2])
         config = self.h.p["config"]
         config["orchestrator"]["agentConfig"]["model"] = "opus"
         config["agentRules"] = "changed separately"

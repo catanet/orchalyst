@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from tests.helpers import SYMLINKS, ssh_host, temp_env
 from orchalyst import core
+from orchalyst.settings import BUILT_IN
 from tests.test_policy import Fixture
 
 
@@ -23,7 +24,7 @@ class CatalogTests(unittest.TestCase):
             return host.catalog()[0]
 
     def test_only_unsuffixed_models_in_either_order(self):
-        base = {"id": "claude-opus-5-5", "efforts": ["high"]}
+        base = {"id": "claude-opus-5-5", "efforts": ["xhigh"]}
         alias = {"id": "opus", "label": "Claude Opus 5.5"}
         for suffix in ("[1m]", "[thinking]"):
             variant = dict(base, id=base["id"] + suffix)
@@ -31,7 +32,8 @@ class CatalogTests(unittest.TestCase):
             for pair in ([variant, base], [base, variant]):
                 with self.subTest(suffix=suffix, first=pair[0]["id"]):
                     models = self.models([*pair, later, alias])
-                    self.assertEqual(core.baseline(models)["orchestrator"][1], base["id"])
+                    target = core.targets(models, BUILT_IN)["orchestrator"]
+                    self.assertEqual(target.model, base["id"])
                     self.assertEqual(models["opus"]["verifiedAlias"], "opus")
             self.assertNotIn("opus", self.models([variant, alias]))
             models = self.models([base, later, dict(alias, label="Opus 6")])
@@ -294,7 +296,11 @@ class InstructionTests(unittest.TestCase):
             )
             mode, notes = core.source_rules(p)
             self.assertEqual(mode, "relay")
-            self.assertIn("role-specific", str(notes))
+            self.assertIn(
+                "HOW-WE-WORK.md has role-specific model choices. "
+                "The orchalyst settings take precedence on agent, model, effort and approval.",
+                notes,
+            )
             p["config"]["orchestratorRulesFile"] = "../outside"
             with self.assertRaisesRegex(core.Issue, "orchestratorRulesFile"):
                 core.source_rules(p)
