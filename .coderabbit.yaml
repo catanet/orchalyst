@@ -32,13 +32,13 @@ reviews:
         mode: apply
         instructions:
           - label: policy
-            instructions: Changes to routing tiers, model detection or managed instruction rules (parse_model, routes, baseline, detect, merged, policy, worker_policy and the review policy in orchalyst/core.py, and .coderabbit/instructions/policy.md).
+            instructions: Changes to role settings, routing tiers, model detection or managed instruction rules (orchalyst/settings.py, targets, routes, detect, merged, policy, worker_policy and the review policy in orchalyst/core.py, and .coderabbit/instructions/policy.md).
           - label: apply
-            instructions: Changes to setup or restore writes, chat switching, locks, pending records or backups (write_config, snapshot, switch_record, take_lock, the pending functions, restore_plan, setup and run_setup in orchalyst/core.py).
+            instructions: Changes to setup or restore writes, chat switching, locks, pending records, applied records, backups or private state files (proposed, applied_record, write_config, snapshot, switch_record, take_lock, the pending functions, restore_plan, setup and run_setup in orchalyst/core.py, save, load_applied and save_applied in orchalyst/settings.py, and orchalyst/files.py).
           - label: hosts
             instructions: Changes to host access through ao, WSL or ssh, or to inventory (Host, path_entries, find_program, local_ao, windows_program, inventory and its helpers in orchalyst/core.py, and orchalyst.cmd).
           - label: cli
-            instructions: Changes to commands, arguments or exit codes (orchalyst/cli.py, orchalyst/__main__.py).
+            instructions: Changes to commands, arguments or exit codes (orchalyst/cli.py, orchalyst/options.py, orchalyst/__main__.py).
           - label: ui
             instructions: Changes to the terminal app (orchalyst/app/, orchalyst/text.py, scripts/capture_app.py).
           - label: release
@@ -54,7 +54,7 @@ reviews:
           - label: security
             instructions: Changes that affect a guarantee in SECURITY.md or ARCHITECTURE.md, or a trust boundary in CODING_GUIDELINES.md.
           - label: breaking-change
-            instructions: Changes that alter a command, an exit code, the backup or pending-record format, or a role default in a way existing users notice.
+            instructions: Changes that alter a command, an exit code, the settings file, backup or pending-record format, or a role default in a way existing users notice.
 fun:
   tone_instructions: >-
     Use concise technical US English. Focus on observed behavior and recovery.
