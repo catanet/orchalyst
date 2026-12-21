@@ -139,8 +139,7 @@ class Tests(unittest.TestCase):
         self.assertIn("independent ordinary worker", self.c["orchestratorRules"])
         self.assertNotIn("autoReview", self.c)
         self.assertNotIn("workersRequestReview", self.c)
-        self.assertEqual(self.c["worker"]["agentConfig"]["permissions"], "auto")
-        for k in ("reviewers", "autoInjectReview", "autoInjectCI"):
+        for k in ("autoInjectReview", "autoInjectCI"):
             self.assertEqual(self.c[k], self.p["config"][k])
 
     def test_previous_policy_replaced_in_place(self):
@@ -272,12 +271,16 @@ class Tests(unittest.TestCase):
             patch.object(op, "ROOT", op.Path(folder) / ".orchalyst"),
         ):
             old = copy.deepcopy(self.c)
+            old["reviewers"] = self.p["config"]["reviewers"]  # Not managed before 1.1.
             for key in ("orchestratorRules", "agentRules"):
                 old[key] = old[key].replace("orchalyst", "orch-policy")
             with patch.object(op, "ROOT", op.LEGACY_ROOT):
-                op.snapshot(self.p, old, None, None)
+                op.snapshot(self.p, old, None, None, op.FIRST_MANAGED)
             self.h.p["config"] = old
             source = next(op.LEGACY_ROOT.glob("backups/*"))
+            record = json.loads(source.read_text(encoding="utf-8"))
+            del record["managed"]  # Releases before 1.1 did not list their fields.
+            source.write_text(json.dumps(record), encoding="utf-8")
             content = source.read_bytes()
             self.assertEqual(backups("p").items[0].value, ("p", str(source)))
             args = argparse.Namespace(
@@ -495,7 +498,7 @@ def role_config(agent, model, effort, approval=None, key="agent"):
 
 
 class CheckTests(unittest.TestCase):
-    """How check compares saved roles and the running chat with the settings."""
+    """How check compares saved roles, the reviewer and the running chat with the settings."""
 
     def setUp(self):
         self.h = Fixture()
@@ -547,16 +550,41 @@ class CheckTests(unittest.TestCase):
         self.config["worker"] = role_config("codex", "gpt-6.2-sol", "medium", "auto")
         self.assertFlagged(
             "worker: codex/gpt-6.2-sol/medium -> codex/gpt-6.3-astra/max",
+            "worker approval: auto -> bypass-permissions",
         )
         self.config["worker"] = role_config("codex", "gpt-6.3-astra", "max")
         self.config["orchestrator"]["agentConfig"]["effort"] = "high"
         self.assertFlagged(
             "orchestrator: claude-code/claude-opus-5-5/high -> claude-code/claude-opus-5-5/xhigh",
+            "worker approval: unset -> bypass-permissions",
         )
         del self.config["orchestrator"], self.config["worker"]
         self.assertFlagged(
-            "orchestrator: unset/unset/unset -> ", "worker: unset/unset/unset -> ",
+            "orchestrator: unset/unset/unset -> ", "orchestrator approval: unset -> ",
+            "worker: unset/unset/unset -> ", "worker approval: unset -> ",
         )
+
+    def test_an_approval_set_to_keep_is_never_compared(self):
+        self.config["worker"]["agentConfig"]["permissions"] = "auto"
+        self.config["reviewers"][0]["agentConfig"]["permissions"] = "accept-edits"
+        self.assertClean(configured(worker={"approval": "keep"}))
+        self.assertFlagged(
+            "reviewer approval: accept-edits -> auto",
+            s=configured(worker={"approval": "keep"}, reviewer={"approval": "auto"}),
+        )
+
+    def test_the_reviewer_entry_is_compared(self):
+        self.config["reviewers"] = [{"harness": "codex"}]
+        self.assertFlagged("reviewer: codex/unset/unset -> claude-code/claude-opus-5-5/max")
+        for none in ({}, {"reviewers": []}, {"reviewers": None}):
+            with self.subTest(config=none):
+                self.config.pop("reviewers", None)
+                self.config.update(none)
+                self.assertFlagged("reviewer: unset/unset/unset -> claude-code/claude-opus-5-5/max")
+
+    def test_more_than_one_reviewer_is_a_flag(self):
+        self.config["reviewers"].append({"harness": "codex"})
+        self.assertFlagged("More than one reviewer")
 
     def test_the_opus_alias_counts_only_while_opus_is_not_pinned(self):
         self.config["orchestrator"]["agentConfig"]["model"] = "opus"
@@ -576,10 +604,12 @@ class CheckTests(unittest.TestCase):
         del self.m["opus"]["verifiedAlias"]
         self.assertFlagged("orchestrator: claude-code/opus/xhigh -> ", "p-1: claude-code/opus/xhigh -> ")
 
-    def test_the_alias_never_stands_for_a_worker(self):
+    def test_the_alias_never_stands_for_a_worker_or_a_reviewer(self):
         self.config["worker"] = role_config("claude-code", "opus", "max", "bypass-permissions")
+        self.config["reviewers"][0]["agentConfig"]["model"] = "opus"
         self.assertFlagged(
             "worker: claude-code/opus/max -> claude-code/claude-opus-5-5/max",
+            "reviewer: claude-code/opus/max -> claude-code/claude-opus-5-5/max",
             s=configured(worker={"agent": "claude-code", "model": "opus"}),
         )
 
@@ -599,9 +629,10 @@ class CheckTests(unittest.TestCase):
 
     def test_another_host_is_compared_in_notes(self):
         self.config["worker"] = role_config("codex", "gpt-6.2-sol", "medium", "auto")
+        self.config["reviewers"][0]["agentConfig"]["effort"] = "high"
         self.h.live["effort"] = "max"
         local = self.report()
-        self.assertEqual(len(local["issues"]), 2)
+        self.assertEqual(len(local["issues"]), 4)
         self.h.external = True
         rules = op.policy("adaptive", "p", configured(prefer="opus"))
         self.h.p["config"]["orchestratorRules"] = rules
@@ -610,9 +641,9 @@ class CheckTests(unittest.TestCase):
         for difference in local["issues"]:
             self.assertIn(difference, remote["notes"])
         # What does not depend on the settings is still a flag.
-        self.h.p["config"].update(agentRules="", autoReview=True)
+        self.h.p["config"].update(agentRules="", autoReview=True, reviewers=[{}, {}])
         remote = op.inspect_project(self.h, self.h.project("p"), self.m, [self.h.live], BUILT_IN)
-        self.assertEqual(len(remote["issues"]), 2)
+        self.assertEqual(len(remote["issues"]), 3)
 
 
 class SavedSettingsTests(unittest.TestCase):
@@ -713,6 +744,138 @@ class SavedSettingsTests(unittest.TestCase):
             self.h.external = False
             with self.assertRaisesRegex(op.Issue, "config.json"):
                 op.inventory_host(self.h)
+
+
+class ProposalTests(unittest.TestCase):
+    """What setup writes for each role, and how the preview names it."""
+
+    def setUp(self):
+        self.h = Fixture()
+        self.m = catalog()
+
+    def propose(self, s=BUILT_IN, /, **config):
+        self.h.p["config"].update(config)
+        p = self.h.project("p")
+        new = op.proposed(p, self.m, "adaptive", s)
+        self.assertEqual(p, self.h.p)  # The settings just read are never edited in place.
+        return new
+
+    def test_roles_are_written_with_their_approval(self):
+        new = self.propose()
+        self.assertEqual(
+            new["orchestrator"],
+            role_config("claude-code", "claude-opus-5-5", "xhigh", "bypass-permissions"),
+        )
+        self.assertEqual(
+            new["worker"], role_config("codex", "gpt-6.3-astra", "max", "bypass-permissions")
+        )
+        self.assertEqual(op.changes(self.h.p["config"], new), [
+            "orchestrator unset/unset/unset -> claude-code/claude-opus-5-5/xhigh",
+            "orchestrator approval unset -> bypass-permissions",
+            "worker unset/unset/unset -> codex/gpt-6.3-astra/max",
+            "worker approval auto -> bypass-permissions",
+            "reviewer codex/unset/unset -> claude-code/claude-opus-5-5/max",
+            "orchestratorRules updated",
+            "agentRules updated",
+            "workersRequestReview = False",
+            "autoReview = False",
+        ])
+
+    def test_keep_leaves_the_saved_approval_alone(self):
+        s = configured(worker={"approval": "keep"}, orchestrator={"approval": "keep"})
+        new = self.propose(s)
+        self.assertEqual(new["worker"]["agentConfig"]["permissions"], "auto")
+        self.assertNotIn("permissions", new["orchestrator"]["agentConfig"])
+        self.assertFalse([line for line in op.changes(self.h.p["config"], new) if "approval" in line])
+
+    def test_other_role_fields_are_kept(self):
+        worker = {"agent": "codex", "agentConfig": {"mode": "fast", "terminateOnPrMerge": True}}
+        new = self.propose(worker=worker)
+        expected = role_config("codex", "gpt-6.3-astra", "max", "bypass-permissions")
+        expected["agentConfig"].update(worker["agentConfig"])
+        self.assertEqual(new["worker"], expected)
+
+    def test_one_reviewer_entry_is_written(self):
+        expected = [role_config("claude-code", "claude-opus-5-5", "max", key="harness")]
+        for none in ({}, {"reviewers": []}, {"reviewers": None}):
+            with self.subTest(config=none):
+                self.h.p["config"].pop("reviewers", None)
+                new = self.propose(**none)
+                self.assertEqual(new["reviewers"], expected)
+                self.assertIn(
+                    "reviewer unset/unset/unset -> claude-code/claude-opus-5-5/max",
+                    op.changes(self.h.p["config"], new),
+                )
+        entry = {
+            "harness": "claude-code",
+            "agentConfig": {"mode": "plan", "permissions": "auto", "effort": "low"},
+        }
+        new = self.propose(reviewers=[entry])
+        kept = {"mode": "plan", "permissions": "auto", "model": "claude-opus-5-5", "effort": "max"}
+        self.assertEqual(new["reviewers"], [{"harness": "claude-code", "agentConfig": kept}])
+        new = self.propose(configured(reviewer={"approval": "default"}))
+        self.assertEqual(new["reviewers"][0]["agentConfig"]["permissions"], "default")
+        self.assertIn("reviewer approval auto -> default", op.changes(self.h.p["config"], new))
+
+    def test_a_longer_reviewer_list_is_left_alone(self):
+        entries = [{"harness": "codex"}, {"harness": "claude-code"}]
+        new = self.propose(reviewers=entries)
+        self.assertEqual(new["reviewers"], entries)
+        lines = op.changes(self.h.p["config"], new)
+        self.assertFalse([line for line in lines if line.startswith("reviewer")])
+        # Only an edited backup can bring back a different list. It still shows.
+        self.assertIn("reviewers updated", op.changes(new, {**new, "reviewers": entries[:1]}))
+
+    def test_a_provider_mode_blocks_a_change_of_agent(self):
+        config = {"mode": "plan"}
+        for name, saved in (
+            ("worker", {"worker": {"agent": "claude-code", "agentConfig": config}}),
+            ("reviewer", {"reviewers": [{"harness": "codex", "agentConfig": config}]}),
+        ):
+            self.h = Fixture()
+            with self.subTest(role=name), self.assertRaisesRegex(
+                op.Issue, name + ": provider-specific mode present"
+            ):
+                self.propose(**saved)
+
+    def test_a_role_without_a_target_is_refused_by_name(self):
+        # The config command shows this right after a save, so it cannot say nothing was changed.
+        advice = " Choose another model or effort, or review the catalog."
+        for s, reason in (
+            (
+                configured(worker={"model": "gpt-6.9-astra"}),
+                "worker: codex does not offer gpt-6.9-astra at max.",
+            ),
+            (
+                configured(reviewer={"effort": "minimal"}),
+                "reviewer: claude-code does not offer opus at minimal.",
+            ),
+            (
+                # An unpinned role follows the pin, so it is refused with it.
+                configured(orchestrator={"model": "claude-opus-5-9"}),
+                "orchestrator: claude-code does not offer claude-opus-5-9 at xhigh; "
+                "reviewer: claude-code does not offer claude-opus-5-9 at max.",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                with self.assertRaises(op.Issue) as refused:
+                    self.propose(s)
+                self.assertEqual(str(refused.exception), reason + advice)
+
+    def test_only_the_coordinator_keeps_a_verified_alias(self):
+        self.m["opus"]["verifiedAlias"] = "opus"
+        s = configured(worker={"agent": "claude-code", "model": "opus"})
+        new = self.propose(
+            s,
+            orchestrator=role_config("claude-code", "opus", "high"),
+            worker=role_config("claude-code", "opus", "high"),
+            reviewers=[role_config("claude-code", "opus", "high", key="harness")],
+        )
+        self.assertEqual(op.saved(new, "orchestrator"), ("claude-code", "opus", "xhigh"))
+        self.assertEqual(op.saved(new, "worker")[1], "claude-opus-5-5")
+        self.assertEqual(op.saved(new, "reviewer")[1], "claude-opus-5-5")
+        pinned = configured(orchestrator={"model": "claude-opus-5-5"})
+        self.assertEqual(op.saved(self.propose(pinned), "orchestrator")[1], "claude-opus-5-5")
 
 
 class InstructionTests(unittest.TestCase):

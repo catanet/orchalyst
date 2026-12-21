@@ -358,10 +358,20 @@ def match_alias(models, s, goal, existing):
     return goal
 
 
+def role_spec(c, role):
+    """A role's saved settings. The reviewer is the only entry of a list, when there is one."""
+    return (c.get("reviewers") or [{}])[0] if role == "reviewer" else c.get(role, {})
+
+
 def saved(c, role):
-    s = c.get(role, {})
+    s = role_spec(c, role)
     ac = s.get("agentConfig", {})
-    return s.get("agent", ""), ac.get("model", ""), ac.get("effort", "")
+    agent = s.get("harness" if role == "reviewer" else "agent", "")
+    return agent, ac.get("model", ""), ac.get("effort", "")
+
+
+def approval(c, role):
+    return role_spec(c, role).get("agentConfig", {}).get("permissions", "")
 
 
 def describe(fields):
@@ -572,7 +582,10 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
     if mode == "inherit":
         notes.append("Project restricts model overrides. Inherit role defaults on spawn.")
     expected = targets(models, s)
-    for role in ROLES:
+    for role in ALL_ROLES:
+        if role == "reviewer" and len(c.get("reviewers") or []) > 1:
+            issues.append("More than one reviewer. Setup leaves that list alone. Keep one to manage it.")
+            continue
         if role not in expected:
             differences.append(unavailable(s, role) + ". Review the catalog or the settings.")
             continue
@@ -581,6 +594,9 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
             wanted = match_alias(models, s, wanted, current[:2])
         if current != wanted:
             differences.append(f"{role}: {describe(current)} -> {describe(wanted)}. Review setup.")
+        mine, theirs = expected[role].approval, approval(c, role)
+        if mine not in ("keep", theirs):
+            differences.append(f"{role} approval: {theirs or 'unset'} -> {mine}. Review setup.")
     old = c.get("orchestratorRules", "")
     if LEGACY_START in old:
         issues.append("Previous policy detected. Install orchalyst here and preview setup.")
@@ -881,7 +897,8 @@ def inventory(args):
     return int(any(r["warnings"] or any(p["issues"] for p in r["projects"]) for r in rows))
 
 
-MANAGED = (
+# The fields 1.0 managed. Its backups and pending records cover these without listing them.
+FIRST_MANAGED = (
     "orchestratorRules",
     "agentRules",
     "workersRequestReview",
@@ -889,26 +906,37 @@ MANAGED = (
     "worker",
     "orchestrator",
 )
+MANAGED = (*FIRST_MANAGED, "reviewers")
 
 
 def proposed(p, models, mode, s: Settings) -> dict:
     goals = targets(models, s)
-    missing = [unavailable(s, role) for role in ROLES if role not in goals]
+    missing = [unavailable(s, role) for role in ALL_ROLES if role not in goals]
     if missing:
         raise Issue(
             "; ".join(missing)
             + ". Choose another model or effort, or review the catalog."
         )
     c = copy.deepcopy(p["config"])
-    for role in ROLES:
-        agent, model, effort = selection(goals[role])
+    for role, goal in goals.items():
+        agent, model, effort = selection(goal)
         if role == "orchestrator":
-            agent, model, effort = match_alias(models, s, selection(goals[role]), saved(c, role)[:2])
-        spec = c.setdefault(role, {})
-        if spec.get("agent") not in (None, "", agent) and spec.get("agentConfig", {}).get("mode"):
+            agent, model, effort = match_alias(models, s, selection(goal), saved(c, role)[:2])
+        key = "agent"
+        if role != "reviewer":
+            spec = c.setdefault(role, {})
+        elif len(c.get("reviewers") or []) > 1:
+            continue  # Which of them to manage is the user's choice.
+        else:
+            key = "harness"
+            c["reviewers"] = c.get("reviewers") or [{}]
+            spec = c["reviewers"][0]
+        if spec.get(key) not in (None, "", agent) and spec.get("agentConfig", {}).get("mode"):
             raise Issue(f"{role}: provider-specific mode present. Review before changing provider.")
-        spec["agent"] = agent
+        spec[key] = agent
         spec.setdefault("agentConfig", {}).update(model=model, effort=effort)
+        if goal.approval != "keep":
+            spec["agentConfig"]["permissions"] = goal.approval
     c["orchestratorRules"] = merged(c.get("orchestratorRules", ""), policy(mode, p["id"], s))
     c["agentRules"] = merged(c.get("agentRules", ""), worker_policy())
     # Both are omitempty booleans. Absence is the daemon's disabled state.
@@ -917,8 +945,8 @@ def proposed(p, models, mode, s: Settings) -> dict:
     return c
 
 
-def capture(c):
-    return {k: c[k] for k in MANAGED if k in c}
+def capture(c, keys=MANAGED):
+    return {k: c[k] for k in keys if k in c}
 
 
 def digest(obj):
@@ -926,16 +954,39 @@ def digest(obj):
 
 
 def changes(old, new):
+    """The preview's lines. An approval has its own, so a looser one does not go unnoticed."""
     result = []
-    for role in ROLES:
-        if saved(old, role) != saved(new, role):
-            result.append(f"{role} {describe(saved(old, role))} -> {describe(saved(new, role))}")
-    for k in MANAGED[:4]:
-        if old.get(k) != new.get(k):
-            result.append(
-                k + (" updated" if k.endswith("Rules") else " = " + str(bool(new.get(k))))
-            )
+    several = any(len(c.get("reviewers") or []) > 1 for c in (old, new))
+    for role in ROLES if several else ALL_ROLES:
+        before, after = saved(old, role), saved(new, role)
+        if before != after:
+            result.append(f"{role} {describe(before)} -> {describe(after)}")
+        before, after = approval(old, role) or "unset", approval(new, role) or "unset"
+        if before != after:
+            result.append(f"{role} approval {before} -> {after}")
+    for k in MANAGED:
+        if k in ROLES or (k == "reviewers" and not several) or old.get(k) == new.get(k):
+            continue
+        flag = k in ("workersRequestReview", "autoReview")
+        result.append(k + (" = " + str(bool(new.get(k))) if flag else " updated"))
     return result
+
+
+def bypass_note(pid, s, old, new):
+    """Say what a change to Bypass means, whether it is the built-in default, and how to change it."""
+    bypass = "bypass-permissions"
+    roles = [role for role in ALL_ROLES if approval(new, role) == bypass != approval(old, role)]
+    if not roles:
+        return ""
+    built_in = [role for role in roles if s.sources[role + ".approval"] == "built-in"]
+    which = "" if built_in == roles else " for the " + " and ".join(built_in)
+    return (
+        "Bypass permissions lets agents act without asking you. "
+        + (f"It is orchalyst's built-in default{which}. " if built_in else "")
+        # A project's own value beats the defaults, so only naming the project always works.
+        + f"To change it: orchalyst config --project {pid}"
+        + "".join(f" --{role} --approval default" for role in roles)
+    )
 
 
 def current_session(h, pid, sid):
@@ -1017,7 +1068,7 @@ def backup_dirs():
             yield directory
 
 
-def snapshot(p, new, old_session, desired):
+def snapshot(p, new, old_session, desired, keys=MANAGED):
     directory = ROOT / "backups"
     if ROOT.is_symlink() or directory.is_symlink():
         raise Issue("Refusing to write a backup through a symlink.")
@@ -1028,8 +1079,9 @@ def snapshot(p, new, old_session, desired):
     record = {
         "project": p["id"],
         "rootHash": digest(p["path"]),
-        "before": capture(p["config"]),
-        "expectedHash": digest(capture(new)),
+        "managed": list(keys),
+        "before": capture(p["config"], keys),
+        "expectedHash": digest(capture(new, keys)),
         "originalHash": digest(p["config"]),
         "oldSession": old_session,
         "targetSession": desired,
@@ -1049,13 +1101,13 @@ def eligible_chat(h, p, sid, goal, expected):
     return s
 
 
-def switch_record(previous, target, prior, new):
+def switch_record(previous, target, prior, new, keys=MANAGED):
     # Even an effort-only switch can sync an alias to the project default.
-    synced = capture(synced_defaults(prior, target))
+    synced = capture(synced_defaults(prior, target), keys)
     return {
         "previous": digest(previous),
         "target": digest(target),
-        "sync": digest([previous, target, synced, digest(capture(new))]),
+        "sync": digest([previous, target, synced, digest(capture(new, keys))]),
     }
 
 
@@ -1398,6 +1450,10 @@ def pending_message(pid):
     )
 
 
+def backup_keys(record):
+    return record.get("managed", FIRST_MANAGED)
+
+
 def valid_backup(record: dict):
     """Check the shared snapshot format before inspecting or merging any fields."""
     if (
@@ -1412,8 +1468,10 @@ def valid_backup(record: dict):
     ):
         return False
 
-    before = record.get("before")
-    if not isinstance(before, dict) or set(before) - set(MANAGED):
+    before, keys = record.get("before"), backup_keys(record)
+    if not isinstance(before, dict) or not isinstance(keys, (list, tuple)):
+        return False
+    if any(key not in MANAGED for key in keys) or any(key not in keys for key in before):
         return False
     for key in ("orchestratorRules", "agentRules"):
         if key in before and not isinstance(before[key], str):
@@ -1421,13 +1479,18 @@ def valid_backup(record: dict):
     for key in ("autoReview", "workersRequestReview"):
         if key in before and not isinstance(before[key], bool):
             return False
-    for role in ROLES:
-        spec = before.get(role, {})
-        if not isinstance(spec, dict) or not isinstance(spec.get("agent", ""), str):
+    reviewers = before.get("reviewers") or []
+    if not isinstance(reviewers, list):
+        return False
+    for key, spec in (
+        *(("agent", before.get(role, {})) for role in ROLES),
+        *(("harness", entry) for entry in reviewers),
+    ):
+        if not isinstance(spec, dict) or not isinstance(spec.get(key, ""), str):
             return False
         config = spec.get("agentConfig", {})
         if not isinstance(config, dict) or not all(
-            isinstance(config.get(key, ""), str) for key in ("model", "effort")
+            isinstance(config.get(field, ""), str) for field in ("model", "effort", "permissions")
         ):
             return False
 
@@ -1463,7 +1526,8 @@ def restore_plan(p, live, args, pending_sync=None):
         raise Issue("Backup belongs to a different project.")
 
     old = p["config"]
-    managed = capture(old)
+    keys = backup_keys(record)
+    managed = capture(old, keys)
     before = record["before"]
     prev = record["oldSession"]
     target = None
@@ -1490,9 +1554,9 @@ def restore_plan(p, live, args, pending_sync=None):
     # Compare before directly. Legacy originalHash includes unrelated fields.
     if digest(managed) != record["expectedHash"] and managed != before and not synced:
         raise Issue("Managed fields changed since backup. Review the differences manually.")
-    new = {k: v for k, v in old.items() if k not in MANAGED}
+    new = {k: v for k, v in old.items() if k not in keys}
     new.update(before)
-    return new, target, same_chat and args.align_idle
+    return new, target, same_chat and args.align_idle, keys
 
 
 def setup(args):
@@ -1547,9 +1611,11 @@ def run_setup(args):
     target = None
     before = None
     touches_chat = args.align_idle
+    s = None
+    keys = MANAGED
     if args.action == "restore":
         mode = "restore"
-        new, target, touches_chat = restore_plan(p, live, args, pending_sync)
+        new, target, touches_chat, keys = restore_plan(p, live, args, pending_sync)
     else:
         s = settings.resolve(settings.load(ROOT), pid)
         mode, reasons = source_rules(p)
@@ -1562,6 +1628,7 @@ def run_setup(args):
             goal = match_alias(models, s, goal, identity(live)[:2])
             if identity(live) != goal:
                 target = goal
+
     print_line(pid, mode, "APPLY" if args.apply else "DRY RUN")
     if waiting:
         if problem and args.apply and touches_chat:
@@ -1584,6 +1651,11 @@ def run_setup(args):
         print_line("  Relay-only project. Delegation stays with the parent.")
     for line in changes(old, new):
         print_line("  " + line)
+    note = "Restore never changes config.json, so check can flag this project against your settings."
+    if s:
+        note = bypass_note(pid, s, old, new)
+    if note:
+        print_line("  note:", note)
     deferred = False
     if target:
         if live is None:
@@ -1594,7 +1666,7 @@ def run_setup(args):
             before = target = None
         else:
             print_line("  idle chat", live["id"], describe(identity(live)), "->", describe(target))
-    signature = digest([pid, old, new, before, target, deferred])
+    signature = digest([pid, s and settings.as_dict(s), old, new, before, target, deferred])
     if getattr(args, "preview_id", None) and args.preview_id != signature:
         raise Issue("Settings or session changed. Open a new preview.")
     if not args.apply:
@@ -1611,7 +1683,7 @@ def run_setup(args):
         return int(deferred)
     if h.project(pid)["config"] != old:
         raise Issue("Project changed during preview. Recheck.")
-    snapshot(p, new, before, target)
+    snapshot(p, new, before, target, keys)
     # Verify settings first unless the switch could overwrite a different
     # intended default (e.g. restoring a project that had no saved model).
     switch_first = target and saved(new, "orchestrator")[:2] != target[:2]
@@ -1625,7 +1697,7 @@ def run_setup(args):
         write_config(h, p, new)
     if target and before and marker:
         prior = old if switch_first else new
-        record = switch_record(before["selection"], target, prior, new)
+        record = switch_record(before["selection"], target, prior, new, keys)
         try:
             visible = align(
                 h, p, before["id"], target, before["selection"], record=record, pending=pending
