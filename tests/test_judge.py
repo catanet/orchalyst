@@ -33,17 +33,20 @@ COMMANDS = {
     "orchestrator": "ao spawn --kind orchestrator",
     "switch": "ao session switch p-7",
     "subagent": "ao subagent start Look",
+    "automation": "ao automation create",
 }
 # One choice in a refusal: the options up to an effort, that effort and the others.
 CHOICE = re.compile(
-    r"((?:--agent )?[\w-]+ --model \S+ (?:--permission \S+ )?--effort )(\w+)(?: \(or ([\w, ]+)\))?"
+    r"((?:--agent |--harness )?[\w-]+ --model \S+ (?:--permission \S+ )?--effort )(\w+)"
+    r"(?: \(or ([\w, ]+)\))?"
 )
 
 
 def applied(profile: Any = "adaptive", pid: Any = "p", **settings):
     """The record of an apply with these settings, as read from its file."""
-    record = core.applied_record({"id": pid, "path": "/srv/p"}, configured(**settings), catalog())
-    return json.loads(json.dumps({**record, "profile": profile}))
+    project = {"id": pid, "path": "/srv/p"}
+    record = core.applied_record(project, configured(**settings), catalog(), profile)
+    return json.loads(json.dumps(record))
 
 
 def defaults(record, **changed):
@@ -67,12 +70,15 @@ def the_start(command):
 
 def retries(start, reason):
     """The starts of an orchestrator that does what a refusal says, to the letter."""
-    if start.kind == "worker" and "Only a worker whose name" in reason:
+    if start.kind in ("worker", "automation") and "Only a worker whose name" in reason:
         hidden = tuple(field for field in start.unreadable if field != "name")
         yield replace(start, name="Review: it", unreadable=hidden)
     if start.kind in ("switch", "fork") and "Start a" in reason:
         start = Start("worker")
     bare = replace(start, agent="", model="", effort="", approval="", unreadable=())
+    if default := re.search(r"name exactly that in the ao automation command: (.+)\.$", reason):
+        named = ("" if value.startswith("no ") else value for value in default[1].split(" / "))
+        yield replace(bare, **dict(zip(FIELDS, named)))
     if "out --agent, --model" in reason:
         named = re.search(r"and with --permission ([\w-]+)", reason)
         yield replace(bare, approval=named[1] if named else "")
@@ -211,6 +217,12 @@ class JudgeTests(unittest.TestCase):
         self.use(applied("relay"), worker=sol)
         self.allow("ao spawn --effort high")
 
+    def test_a_record_without_a_profile_does_not_inherit(self):
+        record = applied()
+        del record["profile"]
+        self.use(record, worker={"model": "gpt-6.2-sol", "effort": "medium"})
+        self.allow("ao spawn --effort high", "ao spawn " + OPUS)
+
     def test_a_project_that_inherits_may_have_no_default(self):
         blank = {"agent": "", "model": "", "effort": ""}
         self.use(applied("inherit"), running(kind="subagent"), worker=blank)
@@ -321,6 +333,76 @@ class JudgeTests(unittest.TestCase):
         self.use(applied(mode="only"))
         self.refuse("ao subagent start Look --name 'Review: PR 5' " + OPUS)
 
+    def test_an_automation_has_to_name_all_three_values(self):
+        self.allow(
+            "ao automation create --project p --harness codex --model gpt-6.3-astra --effort max",
+            "ao automation update a-1 --harness claude --model claude-sonnet-5-5 --effort low",
+        )
+        # A run takes nothing from the project, so what is saved there does not count.
+        self.refuse(
+            "ao automation create --project p",
+            "this automation: no agent / no model / no effort. In the ao automation command, use "
+            "one of these, by task:\n  complex: --harness codex --model gpt-6.3-astra --effort h",
+        )
+        self.refuse("ao automation create --effort max", "no agent / no model / max. ")
+        self.refuse("ao automation update a-1 --model haiku", "no agent / haiku / no effort. ")
+        self.refuse("ao automation create --model $M", "its model cannot be read.")
+        self.refuse("ao automation create --project $P", "its project cannot be read.")
+        self.use(applied(**ONLY_OPUS))
+        self.refuse(
+            "ao automation create --harness codex --model gpt-6.3-astra --effort max",
+            "command, use --harness claude-code --model claude-opus-5-5 --effort max.",
+        )
+
+    def test_an_automation_fits_like_a_worker(self):
+        nightly = "ao automation create --harness claude --model claude-opus-5-5 --effort "
+        self.use(applied(mode="only"))
+        self.allow(nightly + "max --name 'Review: open PRs'")
+        self.refuse(nightly + "max --name Nightly", "Only a worker whose name starts with")
+        self.refuse(nightly + "xhigh --kind orchestrator")
+        # It has no option for the approval, so one that became looser is not its fault.
+        record = applied(worker={"approval": "auto"})
+        self.use(record, worker={"approval": "bypass-permissions"})
+        self.allow(nightly + "max")
+        self.refuse("ao automation create", "--model gpt-6.3-astra --effort high")
+
+    def test_an_exception_does_not_cover_an_automation(self):
+        note = "A one-time exception covers one start, not an automation, since its runs repeat. "
+        nightly = "ao automation create --harness codex --model gpt-6.2-sol --effort "
+        start = the_start(nightly + "max")
+        for record in (applied(**ONLY_OPUS), applied("inherit")):
+            self.use(record)
+            plain = self.judge(start).reason
+            for change in ({"project": "q"}, {"effort": "high"}, {"expires": 0}, {"used": True}):
+                self.exceptions = [{**SOL_ONCE, **change}]
+                self.assertEqual(self.judge(start).reason, plain)
+            self.exceptions = [SOL_ONCE]
+            self.refuse(nightly + "max", "this automation: codex / gpt-6.2-sol / max. " + note)
+            self.assertEqual(self.judge(start).reason.replace(note, ""), plain)
+        self.use(applied(), exceptions=[{**SOL_ONCE, "effort": "high"}])
+        self.allow(nightly + "high")
+
+    def test_an_automation_in_a_project_that_inherits(self):
+        create = "ao automation create --project p "
+        self.use(applied("inherit"), worker={"model": "gpt-6.2-sol", "effort": "medium"})
+        self.allow(create + "--harness codex --model gpt-6.2-sol --effort medium")
+        self.refuse(
+            create,
+            "This project uses only its saved default, so name exactly that in the ao automation "
+            "command: codex / gpt-6.2-sol / medium.",
+        )
+        self.use(applied("inherit"), worker={"model": "gpt-6.2-sol", "effort": ""})
+        self.allow(create + "--harness codex --model gpt-6.2-sol")
+        self.refuse(create + "--effort max", "command: codex / gpt-6.2-sol / no effort.")
+
+    def test_reviews_are_not_checked(self):
+        self.allow("ao review trigger", "ao review trigger --agent $A --model x --effort $E $MORE")
+
+    def test_a_worker_without_a_project_is_not_checked(self):
+        self.allow("ao spawn --standalone " + SOL, "ao spawn --standalone --model $M")
+        self.refuse("ao spawn --standalone --project p " + SOL)
+        self.refuse("ao spawn --standalone $OPTIONS", "its command cannot be read.")
+
     def test_another_machine_is_not_checked(self):
         self.use(applied(**ONLY_OPUS), running("codex gpt-6.2-sol max"))
         self.allow(
@@ -359,7 +441,7 @@ class JudgeTests(unittest.TestCase):
             ("ao session fork $ID", "session"),
             ("ao subagent start Look --session $ID --agent codex", "session"),
             ("ao subagent start Look $OPTIONS", "command"),
-            ('ao spawn --host "$HOST"', "host"),  # An empty one would be this machine.
+            ('ao spawn --host "$HOST"', "host"),  # It may name this machine.
             ('ao spawn --host "demo$X"', "host"),
             ("ao session switch p-7 codex --host $HOST", "host"),
             ("ao session fork p-7 --host $HOST", "host"),
@@ -558,7 +640,12 @@ class JudgeTests(unittest.TestCase):
             ("", "--permission default", "--permission bypass-permissions", "--permission $B"),
         )
         kinds = [*COMMANDS.values(), "ao spawn --name 'Review: PR 5'"]
-        starts = [the_start(f"{kind} {' '.join(o)}") for o in options for kind in kinds]
+        starts = [
+            the_start(f"{kind} {' '.join(o)}")
+            for o in options
+            for kind in kinds
+            if not o[3] or kind != COMMANDS["automation"]  # which has no --permission
+        ]
         starts.append(the_start("ao session fork p-7"))
         chat = running("claude-code opus high", "orchestrator")
         facts = zip(changes, (running(), chat, running(kind="subagent")))

@@ -1,5 +1,6 @@
 """Which shell commands and tool calls start, switch or fork a session."""
 
+import time
 import unittest
 
 import tests  # noqa: F401 - installs the suite guard before anything else
@@ -57,6 +58,22 @@ class CommandTests(Table):
             ("ao spawn --name x -- --model b", Start("worker", name="x")),
             ("ao spawn --name", WORKER),
             ("ao spawn --help=false --name x", Start("worker", name="x")),
+            ("ao spawn --help=0 --name x", Start("worker", name="x")),
+        )
+
+    def test_a_worker_without_a_project(self):
+        self.check(
+            (
+                "ao spawn --standalone --agent codex",
+                Start("worker", agent="codex", standalone=True),
+            ),
+            (
+                "AO_PROJECT_ID=other ao spawn --standalone --agent codex",
+                Start("worker", agent="codex", standalone=True),
+            ),
+            ("ao spawn --standalone=false", WORKER),
+            ("ao spawn --standalone --project p", Start("worker", project="p")),
+            ('ao spawn --standalone --project "$AO_PROJECT_ID"', WORKER),
         )
 
     def test_switch_and_fork(self):
@@ -88,6 +105,35 @@ class CommandTests(Table):
             ("ao task start Fix --worker -p p", Start("worker", project="p")),
         )
 
+    def test_automations(self):
+        self.check(
+            (
+                "ao automation create --project p --harness codex --model gpt-6.3-astra "
+                "--effort max --name Nightly --prompt 'ao spawn' --cron '0 3 * * *'",
+                Start("automation", "p", "", "codex", "gpt-6.3-astra", "max", "", "Nightly"),
+            ),
+            ("ao automations create --filter --model -p p", Start("automation", project="p")),
+            # The kind says what each run starts.
+            ("ao automation create --kind orchestrator", Start("automation")),
+            ("ao automation create --kind $K", Start("automation")),
+            ("ao automation update a-1 --model m", Start("automation", model="m")),
+            ("ao automation update --harness '' a-1", Start("automation")),
+            ("ao automations update a-1 --effort $E", Start("automation", unreadable=("effort",))),
+            ("ao automation create 'x", Start("automation", unreadable=("command",))),
+        )
+
+    def test_reviews(self):
+        self.check(
+            ("ao review trigger", Start("review")),
+            (
+                "ao review trigger p-1 --agent codex --model gpt-6.3-astra --effort max --rerun",
+                Start("review", "", "p-1", "codex", "gpt-6.3-astra", "max"),
+            ),
+            ("ao review restart --pr 5 --session p-1", Start("review", session="p-1")),
+            ("ao review execute --harness $A", Start("review", unreadable=("agent",))),
+            ("AO_SESSION_ID=p-2 ao review trigger", Start("review", unreadable=("session",))),
+        )
+
     def test_commands_that_start_nothing(self):
         self.not_found(
             "",
@@ -104,6 +150,13 @@ class CommandTests(Table):
             "ao session restore p-1",
             "ao subagent list",
             "ao task start Fix",
+            "ao task start Fix --worker=false",
+            "ao automation create --dry-run",
+            "ao automation update a-1 --enabled=false --name Nightly --cron '0 3 * * *'",
+            "ao automation run a-1",
+            "ao automations list",
+            "ao review ls",
+            "ao review submit p-1",
             "ao send --session p-1 --message spawn",
             "ao spawner",
             "aoc spawn",
@@ -144,6 +197,9 @@ class PositionTests(Table):
             "((n++)); ao spawn --name x",
             "for ((i = 0; i < 1<<2; i++)); do ao spawn --name x; done",
             "((ls); ao spawn --name x)",
+            "{ (ao spawn --name x); }",
+            "case $1\nin go) ao spawn --name x ;; esac",
+            "case $1 # what to do\n\nin go) ao spawn --name x ;; esac",
         )
 
     def test_quotes_redirections_and_line_breaks_inside_it(self):
@@ -163,9 +219,12 @@ class PositionTests(Table):
             ('ao spawn --name "Fix \\"it\\""', named('Fix "it"')),
             ("ao spawn --name Fix\\ it", named("Fix it")),
             ("ao spawn --name $'it\\'s\\n\\d'", named("it's\n\\d")),
+            ("ao spawn --name $'a\\x2db'", Start("worker", name="a", unreadable=("name",))),
             ("ao spawn --name a#b", named("a#b")),
             ("ao spawn --name { --model m", Start("worker", model="m", name="{")),
             ("ao spawn --model ''", WORKER),
+            ("ao session fork {fd}>log p-1", Start("fork", session="p-1")),
+            ("ao session fork {fd} > log", Start("fork", session="{fd}")),
         )
 
     def test_found_behind_what_runs_it(self):
@@ -189,6 +248,73 @@ class PositionTests(Table):
             "sudo -n -u me ao spawn --name x",
             "flock /tmp/lock ao spawn --name x",
             "nohup env A=1 timeout 5 ao spawn --name x",
+            "timeout --signal KILL --kill-after 5 60 ao spawn --name x",
+            "env --unset A --chdir /tmp ao spawn --name x",
+            "nice --adjustment 5 ao spawn --name x",
+            "nice -n -5 ao spawn --name x",
+            "stdbuf --output L ao spawn --name x",
+            "flock --timeout 5 /tmp/ao ao spawn --name x",
+            "flock -n /tmp/git ao spawn --name x",
+            "sudo -u git ao spawn --name x",
+            "sudo --shell ao spawn --name x",
+            "sudo --us git ao spawn --name x",
+            "flock --wait 5 /tmp/git ao spawn --name x",
+            "env -iC /srv/git ao spawn --name x",
+            "env --chdir=/srv/git ao spawn --name x",
+            "timeout --foreground 60 ao spawn --name x",
+            "setsid --wait ao spawn --name x",
+            "A[0]=1 B[$i]=2 ao spawn --name x",
+        )
+
+    def test_found_behind_a_variable_or_a_helper(self):
+        self.found(
+            "$DRY_RUN ao spawn --name x",
+            "${DRY:+echo} ao spawn --name x",
+            "T='timeout 60'; $T ao spawn --name x",
+            'T=60; timeout "$T" ao spawn --name x',
+            'before=(nice -n 5); "${before[@]}" ao spawn --name x',
+            'run() { echo "+ $*"; "$@"; }\nrun ao spawn --name x',
+            "retry 3 ao spawn --name x",
+            'bash -c "$BEFORE ao spawn --name x"',
+            "retry 3 bash -c 'ao spawn --name x'",
+            "timeout 60 $AO spawn --name x",
+            "sudo -u me $AO spawn --name x",
+            "flock /tmp/lock $AO spawn --name x",
+        )
+
+    def test_found_in_a_command_given_as_one_word(self):
+        self.found(
+            "env -S 'ao spawn --name x'",
+            "flock /tmp/lock -c 'ao spawn --name x'",
+            "su me -c 'ao spawn --name x'",
+            "su -c 'ao spawn --name x' me",
+            "su --shell /bin/sh me -c 'ao spawn --name x'",
+            "script -qc 'ao spawn --name x' log",
+            "script -q /dev/null -c 'ao spawn --name x'",
+            "script --log-timing times log -c 'ao spawn --name x'",
+            "trap 'ao spawn --name x' EXIT",
+            "watch -n 5 'ao spawn --name x'",
+            "su me -c 'A=1 ao spawn --name x'",
+            "trap 'A=1; ao spawn --name x' EXIT",
+            "env A='2 3' $AO spawn --name x",
+        )
+        self.not_found(
+            "timeout 60 python3 check.py 'ao spawn --name x'",
+            "trap 'echo ao spawn --name x' EXIT",
+            "env NOTE='first ls; ao spawn --name x' python3 check.py",
+        )
+
+    def test_words_that_find_adds(self):
+        self.check(
+            (
+                "find . -name '*.md' -exec ao spawn --name {} \\;",
+                Start("worker", unreadable=("name",)),
+            ),
+            (
+                "find . -exec sh -c 'ao spawn --name \"$1\"' _ {} \\;",
+                Start("worker", unreadable=("name",)),
+            ),
+            ("find . -exec ao session switch {} ';'", Start("switch", unreadable=("session",))),
         )
 
     def test_words_that_xargs_adds(self):
@@ -204,6 +330,16 @@ class PositionTests(Table):
                 Start("worker", model="m", name="Fix ", unreadable=("name",)),
             ),
             ("ls | xargs -0I % ao session fork %", Start("fork", unreadable=("session",))),
+            (
+                "ls | xargs --max-args 1 --max-procs 4 ao spawn --name",
+                Start("worker", unreadable=("name",)),
+            ),
+            ("ls | xargs --max-lines ao spawn --name", Start("worker", unreadable=("name",))),
+            (
+                "ls | xargs --replace=% ao session fork %",
+                Start("fork", unreadable=("session",)),
+            ),
+            ("ls | xargs -i ao session fork {}", Start("fork", unreadable=("session",))),
             ("ls | xargs -I{} bash -c 'ao spawn --name x' _ {}", named("x")),
             ("ls | xargs grep 'ao spawn'",),
         )
@@ -233,11 +369,21 @@ class PositionTests(Table):
             "ls # then ao spawn --name x",
             "ls;# ao spawn --name x",
             "for word in ao spawn; do echo $word; done",
+            "case $1\nin go) echo 'ao spawn' ;; esac",
             "start='ao spawn --name x'",
             "command -v ao",
             "timeout 5 echo ao spawn",
+            "timeout -v 5 echo ao spawn",
+            "timeout --foreground 5 grep -rn 'ao spawn' docs",
+            "ls | xargs -0 grep -n 'ao spawn'",
+            "ls | xargs -I{} echo ao spawn --name {}",
             "ssh demo ao spawn --name x",
             "timeout 5 ssh demo ao spawn --name x",
+            "man ao spawn",
+            "printf '%s ' ao spawn",
+            "git log --grep ao spawn",
+            "ao send --message ao spawn",
+            "$RUN git commit -m ao spawn",
         )
 
     def test_a_prompt_that_mentions_a_start(self):
@@ -261,7 +407,7 @@ class ExpansionTests(Table):
             "echo $((1 + $(ao spawn --name x)))",
             "((n += `ao spawn --name x`))",
             "echo $(case $1 in go) ao spawn --name x ;; esac)",
-            "cmd=(ao spawn\n  --name x)\n\"${cmd[@]}\"",
+            "started=($(ao spawn --name x))",
         )
 
     def test_not_found_where_an_expansion_is_only_text(self):
@@ -337,10 +483,161 @@ class ExpansionTests(Table):
             ('ao session switch "$@"', Start("switch", unreadable=("command",))),
             ('ao subagent start "$@"', Start("subagent", unreadable=("command",))),
             ('ao subagent start Fix "$2"', Start("subagent", unreadable=("command",))),
+            # These start something only with some options, which can be among the hidden ones.
+            (
+                "ao session restore p-1 $OPTIONS",
+                Start("switch", session="p-1", unreadable=("command",)),
+            ),
+            (
+                'ao automation update a-1 ${M:+--model "$M"}',
+                Start("automation", unreadable=("command",)),
+            ),
+            ("ao task start Fix $OPTIONS", Start("worker", unreadable=("command",))),
         )
 
     def test_a_command_that_is_not_written_out_is_not_a_start(self):
         self.not_found('ao "$@"', "ao $COMMAND --model m", '"$@"', "$RUN", "$AO status")
+
+
+class VariableTests(Table):
+    def test_a_start_that_is_kept_in_a_variable(self):
+        unclear = Start("worker", unreadable=("command",))
+        self.check(
+            ("start='ao spawn --model m'\n$start --name a\n$start --name b", unclear, unclear),
+            ("start='ao spawn'; eval \"$start --name x\"", unclear),
+            ("start='cd /srv\nao spawn --name x'; bash -c \"$start\"", unclear),
+            ("start='echo \"ao spawn\" | bash'; eval \"$start\"", unclear),
+            ("export start='ao spawn'; timeout 60 $start --name x", unclear),
+            ("start='ao spawn'; T='timeout 60'; $T $start --name x", unclear),
+            ("rest='60 ao spawn'; timeout $rest --name x", unclear),
+            ("rest='me ao spawn'; sudo -u $rest --name x", unclear),
+            ("rest='me ao spawn'; sudo -u$rest --name x", unclear),
+            ("EXE=.exe; ao$EXE spawn --name x", unclear),
+            ("start='ao spawn'; T=; $T $start --name x", unclear),
+            ("start='ao spawn'; T=$(limit); $T $start --name x", unclear),
+            ("start='ao spawn'; $T $start --name x", unclear),
+            ("start='ao spawn'; again=\"$start --name x\"; $again", unclear),
+            ("start=ao; start=\"$start spawn\"; $start", unclear),
+            ("start='ao session'; $start switch p-1", Start("switch", unreadable=("command",))),
+            ("for start in ls 'ao spawn --name x'; do $start; done", unclear),
+            ("alias start='ao spawn --model m'\nstart --name x", unclear),
+            ("start=$(cat <<'EOF'\nao spawn --name x\nEOF\n)\nbash -c \"$start\"", unclear),
+        )
+
+    def test_a_start_that_is_kept_in_an_array(self):
+        unclear = Start("worker", unreadable=("command",))
+        self.check(
+            ('start=(ao spawn\n  --name x)\n"${start[@]}" --model m', unclear),
+            ('options=(spawn --name "a b"); ao "${options[@]}"', unclear),
+            ("options=(spawn); options+=(--name x); ao ${options[*]}", unclear),
+            ('all=("ao spawn" ls); for one in "${all[@]}"; do eval "$one"; done', unclear),
+            ('all=(ls "ao spawn"); ${all[1]}', unclear),
+        )
+
+    def test_a_part_of_the_command_that_is_kept_in_a_variable(self):
+        unclear = Start("worker", unreadable=("command",))
+        switch = Start("switch", unreadable=("command",))
+        self.check(
+            ("verb=spawn; ao $verb --name x", unclear),
+            ("verb=spawn; ao --project p $OPTIONS $verb", unclear),
+            ("verb=switch; ao session $verb p-1 codex", switch),
+            ("group=session; ao $group switch p-1", switch),
+            ("group=session; verb=switch; ao $group $verb p-1", switch),
+            ("for verb in list switch; do ao session $verb p-1; done", switch),
+            (
+                "action=session.fork; ao call \"$action\" --input '{}'",
+                Start("fork", unreadable=("command",)),
+            ),
+            ("verb=fork; ao call session.$verb", Start("fork", unreadable=("command",))),
+        )
+
+    def test_a_start_that_is_given_to_a_function(self):
+        unclear = Start("worker", unreadable=("command",))
+        self.check(
+            ('start() { ao "$@"; }; start spawn --name x', unclear),
+            ('function start { ao "$@"; }\nstart spawn', unclear),
+            ('main() { start spawn; }; start() { ao "$@"; }; main', unclear),
+            ('start() { verb=$1; shift; ao "$verb" "$@"; }; start spawn --name x', unclear),
+            ("run() { bash -c \"$1\"; }; run 'ao spawn --name x'", unclear),
+            ('set -- spawn --name x; ao "$@"', unclear),
+            ('set -- ao spawn; "$@" --model m', unclear),
+            ('set -- ao spawn; $T "$@" --model m', unclear),
+            ("if a; then function run { eval \"$1\"; }; run 'ao spawn'; fi", unclear),
+            ("if a; then { run() { eval \"$1\"; }; run 'ao spawn'; }; fi", unclear),
+        )
+
+    def test_every_kind_of_start_that_a_variable_gives(self):
+        review = Start("review", unreadable=("command",))
+        worker = Start("worker", unreadable=("command",))
+        self.check(
+            ("c='ao review trigger; ao spawn; ao spawn'; eval \"$c\"", review, worker),
+            ('r() { ao "$@"; }; r review trigger; r spawn --name x', review, worker),
+            ("c='review trigger'; ao $c; c=spawn; ao $c", review, worker, review, worker),
+        )
+
+    def test_the_program_that_is_kept_in_a_variable(self):
+        self.found(
+            "AO=ao; $AO spawn --name x",
+            'AO=/usr/bin/ao; "$AO" spawn --name x',
+            "AO=$(command -v ao); $AO spawn --name x",
+        )
+        unclear = Start("worker", unreadable=("command",))
+        self.check(
+            ("AO='ao --project other'; $AO spawn --name x", unclear),
+            ("AO='timeout 60 ao'; $AO spawn --name x", unclear),
+        )
+
+    def test_a_project_or_session_that_the_command_changes(self):
+        project = Start("worker", unreadable=("project",))
+        self.check(
+            ('AO_PROJECT_ID=other; ao spawn --project "$AO_PROJECT_ID"', project),
+            ("AO_PROJECT_ID=other ao spawn", project),
+            ("export AO_PROJECT_ID=other; ao spawn", project),
+            ("AO_PROJECT_ID=other bash -c 'ao spawn'", project),
+            ("env AO_PROJECT_ID=other ao spawn", project),
+            ("timeout 60 env -u AO_PROJECT_ID ao spawn", project),
+            ("unset AO_PROJECT_ID; ao spawn", project),
+            ("for AO_PROJECT_ID in p q; do ao spawn; done", project),
+            ("while read -r AO_PROJECT_ID; do ao spawn; done < projects", project),
+            ("AO_SESSION_ID=p-2 ao subagent start Fix", Start("subagent", unreadable=("session",))),
+            (
+                'AO_SESSION_ID=p-2; ao session fork "$AO_SESSION_ID"',
+                Start("fork", unreadable=("session",)),
+            ),
+        )
+        self.check(
+            ("AO_PROJECT_ID=other ao spawn --project p", Start("worker", project="p")),
+            ("AO_PROJECT_ID=other ao subagent start Fix", Start("subagent")),
+            ("AO_SESSION_ID=p-2 ao spawn", WORKER),
+            ("AO_SESSION_ID=p-2 ao session fork p-1", Start("fork", session="p-1")),
+            ("export AO_PROJECT_ID; ao spawn", WORKER),
+            ('echo "AO_PROJECT_ID=$AO_PROJECT_ID"; printenv AO_PROJECT_ID; ao spawn', WORKER),
+        )
+
+    def test_not_found_where_a_variable_is_only_text(self):
+        self.not_found(
+            "note='ao spawn --name x'; echo \"$note\"",
+            "note='ao spawn --name x'; ao report --checkpoint --note \"$note\"",
+            "note='ao spawn --name x'; $AO report --note \"$note\"",
+            "note='ao spawn --name x'; $PY check.py \"$note\"",
+            "note='ao spawn --name x'; timeout 60 python3 check.py \"$note\"",
+            "note='ao spawn --name x'; CHECK='python3 check.py'; $CHECK \"$note\"",
+            "note='ao spawn --name x'; $CHECK \"$note\"",
+            "note='ao spawn --name x'; CHECK=$(command -v check); $CHECK \"$note\"",
+            "try() { $CHECK \"$1\"; }; CHECK='python3 check.py'; try 'ao spawn --name x'",
+            "for text in 'ao spawn --name x' ls; do python3 check.py \"$text\"; done",
+            "text=(ao spawn --name x); echo \"${text[@]}\"",
+            "run() { \"$@\"; }; run git commit -m 'ao spawn --name x is refused'",
+            "say() { echo \"$1\"; }; say 'ao spawn --name x'",
+            "git='git -C /srv'; $git commit -m \"$(cat <<'EOF'\nao spawn --name x\nEOF\n)\"",
+            "PY=python3\ncat > brief.md <<'EOF'\nao spawn --name x\nEOF\n$PY check.py brief.md",
+            "PY=python3; $PY - <<'EOF'\nprint('ao spawn --name x')\nEOF",
+            "eval \"$(ssh-agent -s)\"; gh pr create --body 'ao spawn --name x works'",
+            "for one in a b; do ao session get $one; done; echo 'ao spawn --name x'",
+            "verb=list; ao session $verb; echo ao session switch p-1",
+            "docs=docs; grep -rn 'ao spawn' $docs",
+            'a=$b; b=$a; $a; $b; c="$c $c"; $c',
+        )
 
 
 class CallTests(Table):
@@ -390,6 +687,26 @@ class CallTests(Table):
                 Start("switch", session="p-1", effort="low"),
             ),
             ("ao call session.spawn", WORKER),
+            (
+                "ao call automation.create --input '"
+                '{"projectId": "p", "kind": "orchestrator", "harness": "codex", "model": "m", '
+                '"effort": "max", "displayName": "Nightly"}\'',
+                Start("automation", "p", "", "codex", "m", "max", "", "Nightly"),
+            ),
+            (
+                """ao call automation.update --input '{"automationId":"a-1","model":"m"}'""",
+                Start("automation", model="m"),
+            ),
+            (
+                "ao call review.trigger --input '"
+                '{"sessionId": "p-1", "harness": "codex", '
+                '"agentConfig": {"model": "m", "effort": "max"}}\'',
+                Start("review", "", "p-1", "codex", "m", "max"),
+            ),
+            (
+                """ao call session.spawn --input '{"agentConfig": {"model": "m"}}'""",
+                WORKER,
+            ),
         )
 
     def test_input_that_the_command_reads(self):
@@ -401,6 +718,16 @@ class CallTests(Table):
             ("""ao call session.fork --input - <<< '{"sessionId":"p-1"}'""", fork),
             ("""ao call session.fork --input - <<EOF\n{\n  "sessionId": "p-1"\n}\nEOF""", fork),
             ("""cat <<EOF | ao call session.fork --input -\n{"sessionId": "p-1"}\nEOF""", fork),
+            ("""printf '%s' '{"sessionId":"p-1"}' | ao call session.fork --input -""", fork),
+            (
+                """ao call session.fork --input "$(cat <<'EOF'\n{"sessionId":"p-1"}\nEOF\n)\"""",
+                fork,
+            ),
+            (
+                "ao call session.spawn --input - <<EOF\n"
+                '{"model": "m", "prompt": "Fix the \\"save\\" button"}\nEOF',
+                Start("worker", model="m"),
+            ),
         )
 
     def test_input_that_is_not_written_out(self):
@@ -428,7 +755,24 @@ class CallTests(Table):
                 "ao call session.spawn --input '{\"model\": 5}'",
                 Start("worker", unreadable=("model",)),
             ),
-            ('ao call session.spawn --input "{\\"model\\": $M}"', unclear),
+            (
+                'ao call session.spawn --input "{\\"model\\": $M, \\"prompt\\": $(jq . brief)}"',
+                Start("worker", unreadable=("model",)),
+            ),
+            (
+                "ao call session.spawn --input - <<EOF\n"
+                '{"model": "m", "prompt": $(jq -Rs . brief)}\nEOF',
+                Start("worker", model="m"),
+            ),
+            ('ao call session.spawn --input "{$MODEL}"', unclear),
+            (
+                'ao call automation.update --input "$INPUT"',
+                Start("automation", unreadable=("command",)),
+            ),
+            (
+                'ao call review.trigger --input "{\\"agentConfig\\": $CONFIG}"',
+                Start("review", unreadable=("model", "effort")),
+            ),
         )
 
     def test_calls_that_start_nothing(self):
@@ -438,10 +782,96 @@ class CallTests(Table):
             "ao call session.spawn --help",
             "ao call session.spawn --dry-run --input '{}'",
             "ao call session.restore --input '{\"sessionId\":\"p-1\"}'",
+            """ao call automation.update --input '{"automationId":"a-1","model":null}'""",
+            """ao call automation.run --input '{"automationId":"a-1"}'""",
             "ao call session.send --input '{\"message\":\"ao call session.spawn\"}'",
             "echo session.spawn | ao call session.list --input -",
             'ao call "$ACTION" --input "$INPUT"',
         )
+
+
+class ConfigTests(Table):
+    """Commands that change what a start is judged by."""
+
+    def test_changes_to_a_project(self):
+        texts = (
+            "ao project set-config p --worker-agent codex --model m --permission auto",
+            "ao project set-config --env A=B --agent-rules 'Use ao spawn' p",
+            'ao project set-config p --config-json "$(cat config.json)"',
+            'ao orchestrator set-config p --orchestrator-rules "$RULES"',
+            """ao call project.configure --input '{"id":"p","config":{"env":{"A":"B"}}}'""",
+            """ao call project.update --input '{"id":"p","name":"P"}'""",
+            "orchalyst setup p --apply",
+            "orchalyst setup --orchestrator --effort max --worker --reset p --align-idle --apply",
+            '~/.local/bin/orchalyst restore p "$BACKUP" --apply',
+            'orchalyst allow p --agent codex --model "$M" --effort max --reason "ao spawn"',
+            "timeout 60 orchalyst setup p --apply | tail -5",
+            "python3 -m orchalyst setup p --apply",
+        )
+        self.check(*((text, Start("config", project="p")) for text in texts))
+
+    def test_the_project_of_a_change(self):
+        hidden = Start("config", unreadable=("project",))
+        self.check(
+            ('orchalyst setup "$AO_PROJECT_ID" --apply', Start("config")),
+            ("AO_PROJECT_ID=q; orchalyst setup $AO_PROJECT_ID --apply", hidden),
+            ('orchalyst setup "$P" --only $M --apply', hidden),
+            ('orchalyst restore "$P" "$BACKUP" --apply', hidden),
+            ("for p in p q; do orchalyst setup $p --apply; done", hidden),
+            ("orchalyst allow $P --agent codex", hidden),
+            ('ao project set-config "$P" --model "$M"', hidden),
+            ('echo "{\\"id\\":\\"$P\\"}" | ao call project.configure --input -', hidden),
+            ("ao project set-config p --host demo", Start("config", project="p", host="demo")),
+        )
+
+    def test_a_change_that_is_not_written_out(self):
+        unclear = Start("config", unreadable=("command",))
+        self.check(
+            ('ao call project.configure --input "$INPUT"', unclear),
+            ("ao project set-config p 'x", unclear),
+            (
+                "orchalyst setup p $OPTIONS",
+                Start("config", project="p", unreadable=("command",)),
+            ),
+            (
+                "c='orchalyst allow p; ao spawn'; eval \"$c\"",
+                unclear,
+                Start("worker", unreadable=("command",)),
+            ),
+        )
+
+    def test_changes_and_starts_keep_their_order(self):
+        config = Start("config", project="p")
+        self.check(
+            ("orchalyst allow p --reason Yes && ao spawn --name x", config, named("x")),
+            ("ao spawn --name x; ao project set-config p --model m", named("x"), config),
+        )
+
+    def test_commands_that_change_nothing(self):
+        self.not_found(
+            "orchalyst",
+            "orchalyst setup p",
+            "orchalyst setup p --only opus --orchestrator --reset",
+            "orchalyst setup p --apply --help",
+            "orchalyst restore p backup.json",
+            "orchalyst allow -h",
+            "orchalyst check p",
+            "orchalyst config --project p --only opus",
+            "orchalyst clear-pending p --apply",
+            "orchalyst answer p later",
+            "ao project set-config --help",
+            "ao project set-config p --dry-run",
+            "ao project get p",
+            "ao orchestrator pause p",
+            "ao call project.get --input '{\"id\":\"p\"}'",
+            "echo orchalyst setup p --apply",
+            "git commit -m 'Run orchalyst setup p --apply'",
+            "cat > notes.md <<'EOF'\norchalyst allow p\nEOF",
+            "ao send --message 'ao project set-config p'",
+        )
+
+    def test_a_folder_with_the_name_of_the_command(self):
+        self.found("run_in ~/orchalyst ao spawn --name x", "mkdir orchalyst; ao spawn --name x")
 
 
 class HeredocTests(Table):
@@ -459,6 +889,7 @@ class HeredocTests(Table):
             'ao send --message "$(cat <<\'EOF\'\nDon\'t run "ao spawn" (yet)\nEOF\n)"',
             'ao send --message "$(cat <<\'EOF\'\nao spawn\nEOF)"',
             "python3 - <<'EOF'\nprint('ao spawn')\nEOF",
+            "(cat <<EOF\nEOF (ao spawn)\nEOF\n)",
         )
 
     def test_found_around_a_heredoc(self):
@@ -471,6 +902,8 @@ class HeredocTests(Table):
             "cat <<''\ntext\n\nao spawn --name x",
             "ao spawn --name x --prompt \"$(cat <<'EOF'\nIt's (ao spawn --name y)\nEOF\n)\"",
             "ao spawn --prompt \"$(cat <<EOF\nFix it\nEOF)\" --name x",
+            "text=$( (cat <<EOF\ntext\nEOF) )\nao spawn --name x",
+            "cat <(cat <<EOF\ntext\nEOF)\nao spawn --name x",
             "ao spawn --prompt \"$(cat <<'EOF'\n) EOF\nEOF\n)\" \\\n  --name x",
             "ao subagent list <<< it\\'s; ao spawn --name x",
             "echo $((1 << 2))\nao spawn --name x",
@@ -494,10 +927,33 @@ class ScriptTests(Table):
             "bash -s argument <<EOF\ncd /srv\nao spawn --name x\nEOF",
             "bash <<< 'ao spawn --name x'",
             "echo 'ao spawn --name x' | bash",
+            "echo 'ao spawn --name x' 2>/dev/null | bash",
+            "echo 'ao spawn --name x' 1>&1 | bash <&0",
+            "bash 3<<'EOF' <&3\nao spawn --name x\nEOF",
+            "bash 3<<< 'ao spawn --name x' <&3",
             "echo 'ao spawn --name x' | sudo bash -s",
             "cat <<'EOF' | sh\nao spawn --name x\nEOF",
+            "cat <<'EOF' | tee start.sh | sh\nao spawn --name x\nEOF",
+            "echo -e 'cd /srv\\nao spawn --name x' | bash",
+            "printf 'ao spawn --name x\\n' | bash",
+            "printf '%s\\n' 'cd /srv' 'ao spawn --name x' | bash",
+            "bash -c \"$(cat <<'EOF'\nao spawn --name x\nEOF\n)\"",
+            "eval \"$(echo 'ao spawn --name x')\"",
         )
         self.check(
+            (
+                'bash <<EOF\nao spawn --prompt "say \\"a --name b\\" now" --name x\nEOF',
+                named("x"),
+            ),
+            ('ao spawn --name "$(echo x)"', named("x")),
+            ("ao spawn --name $(echo x)", Start("worker", unreadable=("name",))),
+            ('ao spawn --name "$(echo x 2>/dev/null)"', named("x")),
+            ('ao spawn --name "$(echo x 12>/dev/null)"', named("x")),
+            ('ao spawn --name "$(echo x >&1)"', named("x")),
+            ('ao spawn --name "$(echo x >&2)"', Start("worker", unreadable=("name",))),
+            ('ao spawn --name "$(echo x 1<>log)"', Start("worker", unreadable=("name",))),
+            ('ao spawn --name "$(echo x > log)"', Start("worker", unreadable=("name",))),
+            ('ao spawn --name "$( (echo a); echo x)"', Start("worker", unreadable=("name",))),
             ('bash -c "ao spawn --model $M"', Start("worker", unreadable=("model",))),
             ("bash -c 'ao spawn --model $1' _ m", Start("worker", unreadable=("model",))),
         )
@@ -510,6 +966,7 @@ class ScriptTests(Table):
             "bash run.sh <<< 'ao spawn'",
             "bash -c 'cat' <<< 'ao spawn'",
             "echo 'ao spawn' | tee log | wc -l",
+            "echo 'ao spawn' > start.sh | bash",
             "echo 'ao spawn' | grep -c spawn && bash",
             "ssh demo bash <<'EOF'\nao spawn\nEOF",
             "eval \"$RUN\"",
@@ -536,6 +993,20 @@ class BrokenTextTests(Table):
             ("ao session switch p-1 'codex", Start("switch", unreadable=("command",))),
             ("ao orchestrator spawn 'x", Start("orchestrator", unreadable=("command",))),
             ("ao call session.fork --input '{", Start("fork", unreadable=("command",))),
+        )
+
+    def test_a_start_before_the_place_that_cannot_be_followed(self):
+        unclear = Start("worker", unreadable=("command",))
+        self.check(
+            ("ao --project p spawn --model m\necho 'x", unclear),
+            ("$AO spawn --project p; ao -p p spawn; ls )", unclear),
+            ("start='ao spawn'\n$start --name x\necho 'x", unclear),
+            ("bash <<'EOF'\nao --project p spawn\necho 'x\nEOF", unclear),
+            (
+                "ao session --project p switch p-1 codex\necho 'x",
+                Start("switch", unreadable=("command",)),
+            ),
+            ("ao review trigger; ao spawn 'x", Start("review", unreadable=("command",)), unclear),
         )
 
     def test_text_that_cannot_be_followed_and_names_no_start(self):
@@ -577,6 +1048,33 @@ class BrokenTextTests(Table):
         self.found("ao spa\0wn --name x")
 
 
+class LongTextTests(Table):
+    def test_long_chains_are_read_in_one_go(self):
+        start = time.process_time()
+        self.found(
+            "env " * 100_000 + "ao spawn --name x",
+            "! " * 200_000 + "ao spawn --name x",
+            "A=1 " * 100_000 + "ao spawn --name x",
+            "$A " * 100_000 + "ao spawn --name x",
+            "a=ls; " + "$a " * 100_000 + "\nao spawn --name x",
+            "a=1; " * 2_000 + "$a; " * 2_000 + "ao spawn --name x",
+        )
+        self.check(
+            ("eval " * 50_000 + "ao spawn", Start("worker", unreadable=("command",))),
+            ("ao " + "$A " * 100_000 + "spawn", Start("worker", unreadable=("command",))),
+        )
+        self.assertLess(time.process_time() - start, 15)
+
+    def test_a_start_behind_more_text_than_is_followed(self):
+        self.check(
+            (
+                "a=ls; " + "$a; " * 20_000 + "start='ao spawn'; $start",
+                Start("worker", unreadable=("command",)),
+            ),
+            ("a=ls; " + "$a; " * 20_000,),
+        )
+
+
 class ToolTests(unittest.TestCase):
     def check(self, *rows):
         """Each row is a tool, its input, then the starts it must give."""
@@ -612,6 +1110,17 @@ class ToolTests(unittest.TestCase):
                 Start("subagent", session="p-1", agent="codex", name="Look"),
             ),
             ("mcp__orchestrator__subagent_start", {"task": "Go"}, Start("subagent")),
+            (
+                "mcp__ao__automation_create",
+                {"projectId": "p", "displayName": "Nightly", "kind": "worker", "model": "m"},
+                Start("automation", project="p", model="m", name="Nightly"),
+            ),
+            (
+                "mcp__ao__automation_update",
+                {"automationId": "a-1", "harness": "codex"},
+                Start("automation", agent="codex"),
+            ),
+            ("mcp__ao__review_trigger", {"sessionId": "p-1"}, Start("review", session="p-1")),
             ("mcp__ao__call", {"action": "session.spawn"}, WORKER),
             (
                 "mcp__ao__call",
@@ -624,10 +1133,16 @@ class ToolTests(unittest.TestCase):
         self.check(
             ("mcp__ao__session_list", {}),
             ("mcp__ao__session_restore", {"sessionId": "p-1"}),
+            ("mcp__ao__automation_update", {"automationId": "a-1", "enabled": False}),
+            ("mcp__ao__automation_list", {"projectId": "p"}),
             ("mcp__ao__session_send", {"sessionId": "p-1", "message": "ao spawn"}),
             ("mcp__ao__call", {}),
+            ("mcp__ao__call", None),
+            ("mcp__ao__session_list", None),
             ("mcp__ao__call", {"action": "session.list", "input": {"projectId": "p"}}),
             ("mcp__ao__call", {"action": ["session.spawn"]}),
+            ("mcp__ao__call", {"action": "project.configure", "input": {"id": "p"}}),
+            ("mcp__ao__call", {"action": "project.update"}),
             ("mcp__demo__session_spawn", {"prompt": "Go"}),
             ("session_spawn", {"prompt": "Go"}),
             ("Bash", {"command": "ao spawn"}),
@@ -638,6 +1153,7 @@ class ToolTests(unittest.TestCase):
             ("mcp__ao__session_spawn", {"model": "$M"}, Start("worker", model="$M")),
             ("mcp__ao__session_spawn", {"model": None, "effort": ""}, WORKER),
             ("mcp__ao__session_spawn", {"model": 5}, Start("worker", unreadable=("model",))),
+            ("mcp__ao__session_spawn", None, Start("worker", unreadable=("command",))),
             (
                 "mcp__ao__call",
                 {"action": "session.spawn", "input": '{"model": "opus"}'},
