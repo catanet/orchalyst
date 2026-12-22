@@ -1,7 +1,7 @@
 """Turn the settings options of a command into one Edit.
 
 Their order matters: a field belongs to the role named before it, so one command can set
-several roles.
+several roles. --only, --prefer and --by-task choose the worker and end that role.
 """
 
 import argparse
@@ -62,7 +62,7 @@ def add_settings_options(parser: argparse.ArgumentParser) -> None:
     add(
         "--prefer", "Pick workers by task within one line: Opus, Sonnet and Haiku, or Astra, Sol "
         "and Terra.",
-        choices=tuple(LINES),
+        choices=tuple(LINES), type=str.lower,
     )
     add("--by-task", "Pick workers by task, with no preference.", nargs=0)
 
@@ -81,8 +81,12 @@ def read_change(parser: argparse.ArgumentParser, args) -> Edit | None:
             given.setdefault(role, {})
         elif name in ("only", "prefer", "by-task"):
             modes.append((name, value))
+            role = "all"
         elif role == "all" and name != "reset":
-            parser.error(f"{option} needs a role before it: --orchestrator, --worker or --reviewer")
+            problem = "needs a role before it"
+            if modes:
+                problem = f"after --{modes[-1][0]} needs its own role"
+            parser.error(f"{option} {problem}: --orchestrator, --worker or --reviewer")
         elif name in given.setdefault(role, {}):
             parser.error(f"{option} is given twice" + ("" if role == "all" else f" for --{role}"))
         else:

@@ -32,7 +32,7 @@ class OptionTests(unittest.TestCase):
 
     def test_a_role_lasts_until_the_next_one(self):
         change = parse(
-            "--orchestrator --model=claude-opus-5-6 --only astra --approval keep "
+            "--only astra --orchestrator --model=claude-opus-5-6 --approval keep "
             "--worker --effort low --orchestrator --effort high"
         )
         self.assertEqual(
@@ -47,6 +47,25 @@ class OptionTests(unittest.TestCase):
                 only="astra",
             ),
         )
+
+    def test_only_prefer_and_by_task_end_the_role_before_them(self):
+        roles = {"orchestrator": {"effort": "high"}, "worker": {"approval": "default"}}
+        for option, change in (
+            ("--only opus", Edit(roles=roles, only="opus")),
+            ("--prefer opus", Edit(roles=roles, prefer="opus")),
+            ("--by-task", Edit(roles=roles, by_task=True)),
+        ):
+            with self.subTest(option=option):
+                start = f"--orchestrator --effort high {option}"
+                # Meant for the workers, which would otherwise stay on Bypass.
+                with self.assertRaises(cli.UsageError) as refused:
+                    parse(start + " --approval default")
+                self.assertEqual(
+                    refused.exception.args[1],
+                    f"--approval after {option.split()[0]} needs its own role: "
+                    "--orchestrator, --worker or --reviewer",
+                )
+                self.assertEqual(parse(start + " --worker --approval default"), change)
 
     def test_short_names(self):
         for text, fields in (
@@ -71,6 +90,7 @@ class OptionTests(unittest.TestCase):
             ("--only opus", Edit(only="opus")),
             ("--only claude-opus-5-6", Edit(only="claude-opus-5-6")),
             ("--prefer astra", Edit(prefer="astra")),
+            ("--prefer Opus", Edit(prefer="opus")),
             ("--by-task", Edit(by_task=True)),
         ):
             with self.subTest(text=text):
@@ -94,7 +114,7 @@ class OptionTests(unittest.TestCase):
     def test_usage_errors(self):
         for text, reason in (
             ("--effort high", "--effort needs a role before it"),
-            ("--only opus --agent codex", "--agent needs a role before it"),
+            ("--only opus --agent codex", "--agent after --only needs its own role"),
             ("--worker", "--worker needs"),
             ("--worker --reviewer --effort high", "--worker needs"),
             ("--reviewer --only opus", "--reviewer needs"),
@@ -124,6 +144,8 @@ class OptionTests(unittest.TestCase):
             # Without a role it clears every role, which a misplaced one must not do.
             ("--reset --worker --effort high", "--reset without a role"),
             ("--reset --worker --reset", "--reset without a role"),
+            ("--orchestrator --only opus --reset", "--reset without a role"),
+            ("--worker --effort high --by-task --reset", "--reset without a role"),
         ):
             with self.subTest(text=text):
                 with self.assertRaises(cli.UsageError) as refused:

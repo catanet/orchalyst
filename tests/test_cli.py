@@ -349,6 +349,8 @@ class CliTests(CliCase):
             ("config", "p"), ("config", "--worker"), ("config", "--effort", "high"),
             ("setup", "p", "--effort", "high"), ("setup", "p", "--only", "opus", "--by-task"),
             ("config", "--worker", "--agent", "codex", "--model", "opus"),
+            # Only one of the two would change.
+            *(("config", "--only", "opus", "--project", "p", "--project", x) for x in "pq"),
             ("setup", "p", "--only", "opus", "--worker", "--model", "astra"),
             ("inventory", "--local", "--ssh", "box"),
             *(("inventory", "--ssh", value) for value in ("", "=", "a=", "=a", " ", "a= ")),

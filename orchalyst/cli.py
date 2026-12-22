@@ -107,7 +107,7 @@ def run(args_in):
         "when you run setup, so config then names the ones that do not match yet.",
     )
     config.add_argument(
-        "--project", metavar="ID",
+        "--project", action="append", metavar="ID",
         help="Settings of this project only. Without it, your defaults for all projects.",
     )
     add_settings_options(config)
@@ -158,6 +158,10 @@ def run(args_in):
             if not label.strip() or (sep and not alias.strip()):
                 inv.error("--ssh requires a nonempty label and alias")
         return inventory(args)
+    if args.action == "config" and args.project:
+        if len(args.project) > 1:
+            config.error("--project is given twice")
+        args.project = args.project[0]
     everywhere = args.action == "config" and args.project is None
     if not everywhere and not (args.project and valid_project(args.project)):
         command.error("Provide a valid project ID.")
