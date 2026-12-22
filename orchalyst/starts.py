@@ -111,13 +111,28 @@ _CURRENT = {"project": "\0AO_PROJECT_ID\0", "session": "\0AO_SESSION_ID\0"}
 # Programs that only take text, or that run it on another machine.
 _TEXT = {"awk", "cat", "echo", "egrep", "fgrep", "gh", "git", "grep", "man", "printf", "rg", "sed"}
 _TEXT |= {"case", "for", "select", "set", "ssh", "tee", "type", "which"}
-# Programs that run the command after them, and how many arguments of their own come first.
+# Programs that run the command after them: the letters of their options that take a value, and
+# how many arguments of their own come first.
 _RUNNERS = {
-    **dict.fromkeys(("command", "env", "exec", "nice", "nohup", "script", "setsid", "stdbuf"), 0),
-    **dict.fromkeys(("sudo", "time", "trap", "watch", "xargs"), 0),
-    **dict.fromkeys(("flock", "su", "timeout"), 1),
+    **dict.fromkeys(("command", "nohup", "script", "setsid", "trap"), ("", 0)),
+    "env": ("Cu", 0),
+    "exec": ("a", 0),
+    "flock": ("Ew", 1),
+    "nice": ("n", 0),
+    "stdbuf": ("eio", 0),
+    "su": ("Ggsw", 1),
+    "sudo": ("CDRTUghprtu", 0),
+    "time": ("fo", 0),
+    "timeout": ("ks", 1),
+    "watch": ("n", 0),
+    "xargs": ("EILPadns", 0),
 }
-# Those that take a script as one word, which may begin with an assignment.
+# The long names of these options.
+_VALUED = {"adjustment", "arg-file", "chdir", "conflict-exit-code", "delimiter", "error", "format"}
+_VALUED |= {"group", "host", "input", "interval", "kill-after", "max-args", "max-chars"}
+_VALUED |= {"max-lines", "max-procs", "output", "prompt", "shell", "signal", "timeout", "unset"}
+_VALUED |= {"user"}
+# The runners that take a script as one word, which may begin with an assignment.
 _SCRIPT_RUNNERS = {"flock", "script", "su", "trap", "watch"}
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc", "time"}
 _SHELLS = {"bash", "dash", "ksh", "sh", "zsh"}
@@ -183,7 +198,7 @@ class _Reader:
             starts = self.starts(commands, tail)
         except RecursionError:
             clear = False
-        if clear:
+        if clear and self.left >= 0:
             return starts
         for mention in _MENTION.finditer("" if starts else text):
             words = mention[1].replace("\\\n", " ").split()
@@ -262,12 +277,20 @@ class _Reader:
         """The starts that one command makes, whatever runs it."""
         words = [] if command.array else command.words
         held: list[int] = []  # where a variable may hold the program
-        runner, own = "", 0  # how many more words may come before the program
+        runner, letters, own = "", "", 0  # how many of its own arguments are still to come
         for at, word in enumerate(words):
+            if word.startswith("-") or runner and _takes_next(words[at - 1], letters):
+                continue
             program = _program(word)
+            if runner and re.search(r"\s", word) and (program or runner in _SCRIPT_RUNNERS):
+                if starts := self.script(word):
+                    return starts
+            if own > 0:
+                own -= 1
+                continue
             if program in _TEXT:
                 break
-            if program == "ao" and _program("".join(words[at + 1 : at + 2])) != "ao":
+            if program == "ao":
                 return self.ao(command, at)
             if program == "eval":
                 return self.script(" ".join(words[at + 1 :]))
@@ -276,11 +299,7 @@ class _Reader:
             if own < 0:  # a program that is not known took over
                 continue
             if program in _RUNNERS:
-                runner, own = program, _RUNNERS[program]
-            elif runner and re.search(r"\s", word) and (program or runner in _SCRIPT_RUNNERS):
-                if starts := self.script(word):
-                    return starts
-                own = -1
+                runner, (letters, own) = program, _RUNNERS[program]
             elif not program or program in _KEYWORDS:
                 continue
             elif _MARK.fullmatch(program):
@@ -294,8 +313,8 @@ class _Reader:
                 words = [*words[:at], f"\0alias {word}\0", *words[at + 1 :]]
                 held.append(at)
                 own = -1
-            elif not runner or not (word.startswith("-") or words[at - 1].startswith("-")):
-                own -= 1
+            else:
+                runner, own = "", -1
         return next(filter(None, (self.follow(words, at, command) for at in held)), [])
 
     def may_be_ao(self, mark: str) -> bool:
@@ -356,6 +375,13 @@ def _program(word: str) -> str:
     return word.replace("\\", "/").rpartition("/")[2].removesuffix(".exe")
 
 
+def _takes_next(option: str, letters: str) -> bool:
+    """Whether an option of a runner has its value in the next word."""
+    if option.startswith("--"):
+        return option[2:] in _VALUED
+    return bool(letters and re.fullmatch(f"-[^{letters}]*[{letters}]", option))
+
+
 def _fed(words: list[str], at: int) -> list[str]:
     """The words from `at` on, with what find or xargs puts into them hidden."""
     before, rest = words[:at], words[at:]
@@ -399,6 +425,8 @@ def _stdin(command: "_Command") -> str:
     """What a command reads, as far as the text shows it."""
     while command.stdin is None and command.source:
         command = command.source
+        if command.redirected:
+            return _HIDDEN
         words = dropwhile(lambda word: word in _KEYWORDS or not _program(word), command.words)
         program = _program(next(words, ""))
         words = list(words)
@@ -477,6 +505,7 @@ class _Command:
     words: list[str]
     stdin: str | None = None  # what a heredoc or a redirection gives it
     source: "_Command | None" = None  # what is piped into it
+    redirected: bool = False  # its output goes to a file
     array: str = ""  # the array that gets these words, which are no command then
 
 
@@ -511,13 +540,13 @@ class _Shell:
         self.at += 1
 
     def commands(self, end: str = "", array: str = "") -> list[_Command]:
-        """Read commands up to `end`, or to the end of the text. Gives those not nested."""
+        """Read commands up to `end`, or to the end of the text. Gives those outside of words."""
         command, cases = _Command([], array=array), 0
         commands: list[_Command] = []
         while True:
             self.take(_GAP)
             if redirection := self.take(_REDIRECTION):
-                self.redirect(command, redirection[1])
+                self.redirect(command, redirection)
                 continue
             char = self.char
             if char and char not in "\n;&|()":
@@ -551,20 +580,22 @@ class _Shell:
                 self.read_heredocs()
             elif char == "(":
                 if not self.arithmetic():
-                    self.commands(")")
+                    commands += self.commands(")")
             elif char == end and not cases:
                 return commands
             elif not char or char == ")" and not cases:
                 raise _Unclear
 
-    def redirect(self, command: _Command, operator: str) -> None:
+    def redirect(self, command: _Command, redirection: re.Match[str]) -> None:
         self.take(_GAP)
-        start = self.at
+        start, operator = self.at, redirection[1]
         target = self.span(_WORD_END)
         if operator in ("<<", "<<-"):
             self.heredocs.append((command, self.text[start : self.at], operator == "<<-"))
         elif operator in ("<", "<<<"):
             command.stdin = target if operator == "<<<" else _HIDDEN
+        elif redirection[0][0] in "&1>":
+            command.redirected = True
 
     def substitution(self) -> list[_Command]:
         """Read the commands up to the end of a "$(...)" or "<(...)"."""

@@ -42,8 +42,9 @@ CHOICE = re.compile(
 
 def applied(profile: Any = "adaptive", pid: Any = "p", **settings):
     """The record of an apply with these settings, as read from its file."""
-    record = core.applied_record({"id": pid, "path": "/srv/p"}, configured(**settings), catalog())
-    return json.loads(json.dumps({**record, "profile": profile}))
+    project = {"id": pid, "path": "/srv/p"}
+    record = core.applied_record(project, configured(**settings), catalog(), profile)
+    return json.loads(json.dumps(record))
 
 
 def defaults(record, **changed):
@@ -210,6 +211,12 @@ class JudgeTests(unittest.TestCase):
         self.refuse("ao subagent start Look " + OPUS, "\n  any task: --agent codex --model gpt-6.2")
         self.use(applied("relay"), worker=sol)
         self.allow("ao spawn --effort high")
+
+    def test_a_record_without_a_profile_does_not_inherit(self):
+        record = applied()
+        del record["profile"]
+        self.use(record, worker={"model": "gpt-6.2-sol", "effort": "medium"})
+        self.allow("ao spawn --effort high", "ao spawn " + OPUS)
 
     def test_a_project_that_inherits_may_have_no_default(self):
         blank = {"agent": "", "model": "", "effort": ""}

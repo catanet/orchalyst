@@ -218,6 +218,12 @@ class PositionTests(Table):
             "nice --adjustment 5 ao spawn --name x",
             "stdbuf --output L ao spawn --name x",
             "flock --timeout 5 /tmp/ao ao spawn --name x",
+            "flock -n /tmp/git ao spawn --name x",
+            "sudo -u git ao spawn --name x",
+            "env -iC /srv/git ao spawn --name x",
+            "env --chdir=/srv/git ao spawn --name x",
+            "timeout --foreground 60 ao spawn --name x",
+            "setsid --wait ao spawn --name x",
             "A[0]=1 B[$i]=2 ao spawn --name x",
         )
 
@@ -242,6 +248,7 @@ class PositionTests(Table):
             "env -S 'ao spawn --name x'",
             "flock /tmp/lock -c 'ao spawn --name x'",
             "su me -c 'ao spawn --name x'",
+            "su -c 'ao spawn --name x' me",
             "script -qc 'ao spawn --name x' log",
             "trap 'ao spawn --name x' EXIT",
             "watch -n 5 'ao spawn --name x'",
@@ -323,6 +330,10 @@ class PositionTests(Table):
             "start='ao spawn --name x'",
             "command -v ao",
             "timeout 5 echo ao spawn",
+            "timeout -v 5 echo ao spawn",
+            "timeout --foreground 5 grep -rn 'ao spawn' docs",
+            "ls | xargs -0 grep -n 'ao spawn'",
+            "ls | xargs -I{} echo ao spawn --name {}",
             "ssh demo ao spawn --name x",
             "timeout 5 ssh demo ao spawn --name x",
             "man ao spawn",
@@ -734,6 +745,7 @@ class ScriptTests(Table):
             "bash -s argument <<EOF\ncd /srv\nao spawn --name x\nEOF",
             "bash <<< 'ao spawn --name x'",
             "echo 'ao spawn --name x' | bash",
+            "echo 'ao spawn --name x' 2>/dev/null | bash",
             "echo 'ao spawn --name x' | sudo bash -s",
             "cat <<'EOF' | sh\nao spawn --name x\nEOF",
             "cat <<'EOF' | tee start.sh | sh\nao spawn --name x\nEOF",
@@ -750,6 +762,9 @@ class ScriptTests(Table):
             ),
             ('ao spawn --name "$(echo x)"', named("x")),
             ("ao spawn --name $(echo x)", Start("worker", unreadable=("name",))),
+            ('ao spawn --name "$(echo x 2>/dev/null)"', named("x")),
+            ('ao spawn --name "$(echo x > log)"', Start("worker", unreadable=("name",))),
+            ('ao spawn --name "$( (echo a); echo x)"', Start("worker", unreadable=("name",))),
             ('bash -c "ao spawn --model $M"', Start("worker", unreadable=("model",))),
             ("bash -c 'ao spawn --model $1' _ m", Start("worker", unreadable=("model",))),
         )
@@ -762,6 +777,7 @@ class ScriptTests(Table):
             "bash run.sh <<< 'ao spawn'",
             "bash -c 'cat' <<< 'ao spawn'",
             "echo 'ao spawn' | tee log | wc -l",
+            "echo 'ao spawn' > start.sh | bash",
             "echo 'ao spawn' | grep -c spawn && bash",
             "ssh demo bash <<'EOF'\nao spawn\nEOF",
             "eval \"$RUN\"",
@@ -858,6 +874,15 @@ class LongTextTests(Table):
             ("ao " + "$A " * 100_000 + "spawn", Start("worker", unreadable=("command",))),
         )
         self.assertLess(time.process_time() - start, 15)
+
+    def test_a_start_behind_more_text_than_is_followed(self):
+        self.check(
+            (
+                "a=ls; " + "$a; " * 20_000 + "start='ao spawn'; $start",
+                Start("worker", unreadable=("command",)),
+            ),
+            ("a=ls; " + "$a; " * 20_000,),
+        )
 
 
 class ToolTests(unittest.TestCase):
