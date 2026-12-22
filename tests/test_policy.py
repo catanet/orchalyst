@@ -916,9 +916,9 @@ class SavedSettingsTests(unittest.TestCase):
             self.assertTrue([x for x in local["issues"] if "codex/gpt-6.3-astra/high" in x])
             self.h.external = True
             remote = op.inventory_host(self.h)["projects"][0]
-            # That host has a file of its own, which this one cannot read.
-            self.assertEqual(remote["settings"]["worker"]["effort"], "max")
-            self.assertEqual(set(remote["settings"]["sources"].values()), {"built-in"})
+            # That host has a file of its own, which this one cannot read. So its settings are
+            # unknown here, and the built-in defaults only serve to compare.
+            self.assertNotIn("settings", remote)
             self.assertTrue([x for x in remote["notes"] if "codex/gpt-6.3-astra/max" in x])
             (op.ROOT / "config.json").write_text("{")
             self.assertEqual(op.inventory_host(self.h)["projects"][0]["notes"], remote["notes"])
