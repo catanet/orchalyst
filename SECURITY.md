@@ -19,13 +19,13 @@
 orchalyst reads Orchestrator project settings, instructions and session metadata, and with `--apply` it writes project settings and private backups on the host you run it on. The instructions it manages shape how future agents in a project work, and the approval modes it writes decide what those agents may do without asking. A flaw in any of these steps could expose private instructions, change a project without consent, or overwrite newer settings.
 
 > [!WARNING]
-> **Setup turns on Bypass permissions by default** for a project's coordinator and workers. Sessions that start afterward run commands and change files as your user, without their normal approval prompts. A mistake, or an instruction hidden in something the agent reads, can then act before you see it. To leave each agent on its own permission settings instead, run this before setup:
+> **Setup turns on Bypass permissions by default** for a project's coordinator and workers. Sessions that start afterward run commands and change files as your user, without their normal approval prompts. A mistake, or an instruction hidden in something the agent reads, can then act before you see it. To leave each project's approval modes as they are, run this before setup:
 >
 > ```sh
-> orchalyst config --worker --approval default --orchestrator --approval default
+> orchalyst config --worker --approval keep --orchestrator --approval keep
 > ```
 >
-> `keep` in place of `default` leaves each project's approval mode as it is. The setup preview shows every approval change before anything is written.
+> `default` in place of `keep` returns each agent to its own permission settings. It replaces a mode such as `accept-edits`, and turns Bypass permissions off where a project already has it. The setup preview shows every approval change before anything is written.
 
 ## Reporting a vulnerability
 

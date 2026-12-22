@@ -36,7 +36,13 @@ Installing 1.1 changes no project. `check` shows `REVIEW` for every project that
 - **Policy version.** The managed rules are now `1.1`.
 - **Backups.** They cover the reviewer too, seven settings instead of six. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
 - **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference there is a note instead of a flag.
+- **Missing models.** `check` flags an agent or model family that the catalog lacks only when your settings can use it, and notes it otherwise.
 - **Bundled libraries.** markdown-it-py and mdurl, which the app never used, are no longer included.
+
+### Fixed
+
+- **Projects without saved settings.** Setup no longer stops with `Readback mismatch` on a project that had no saved settings, and neither does a restore to that state.
+- **Error pages in the app.** A refused setup or restore also shows the notes that name the cause, such as a model catalog that could not be read. The page for a damaged backup says where to choose another.
 
 ## 1.0.0 - 2026-12-21
 
