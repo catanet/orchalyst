@@ -26,6 +26,7 @@ _LEADS = {
     "switch": "Switch it to ",
     "fork": "Start a new worker instead, with ",
     "subagent": "Leave out --agent, --model, --effort and --permission, or use ",
+    "automation": "In the ao automation command, use ",  # The matching tool takes no effort.
 }
 
 
@@ -71,8 +72,11 @@ def judge(
 
     An exception covers one start, so mark it used before judging the next one.
     """
-    if start.host and "host" not in start.unreadable:
-        return Verdict(True)  # The other machine has its own settings.
+    # No setting limits a review. Another machine has its own, a worker without a project none.
+    elsewhere = start.host and "host" not in start.unreadable
+    outside = start.standalone and "command" not in start.unreadable
+    if start.kind == "review" or elsewhere or outside:
+        return Verdict(True)
 
     given = {field: getattr(start, field) for field in FIELDS if getattr(start, field)}
     # None is a value that is given but cannot be read, so it fits nothing.
@@ -84,7 +88,9 @@ def judge(
         return Verdict(False, f"{settings}: its {unknown} cannot be read. {_WRITE_OUT}")
 
     role, name, asked = start.kind, start.name, {}
-    if role in _NEW:
+    if role == "automation":  # Its runs take nothing from the defaults of the project.
+        role, asked = "worker", dict.fromkeys(FIELDS[:3], "")
+    elif role in _NEW:
         asked = asdict(saved[role])
     elif session and role != "subagent":
         if role == "switch":
@@ -129,7 +135,7 @@ def _unknown(start: Start, session: dict | None, given: bool) -> str:
     """The first part of a start that hides which settings apply to it, if any."""
     parts = ["command", "kind"]
     if start.kind != "subagent" or given:  # Without values it runs like its chat, anywhere.
-        parts += ["host", "project" if start.kind in _NEW else "session"]
+        parts += ["host", "session" if start.kind in ("switch", "fork", "subagent") else "project"]
     hidden = [part for part in parts if part in start.unreadable]
     if start.kind in ("switch", "fork") and session is None:
         hidden.append("session")
@@ -205,9 +211,14 @@ def _instead(
 ) -> str:
     """What passes, as options to paste."""
     inherits = role == "worker" and applied.get("profile") == "inherit"
+    if inherits and kind == "automation":
+        default = _problem(asdict(saved[role]), FIELDS[:3])
+        only = "This project uses only its saved default"
+        return f"{only}, so name exactly that in the ao automation command: {default}"
+
     # A retry may keep the approval asked for. If it names none, a new start takes the saved one.
     approvals = [asked["approval"]] if "approval" in asked else []
-    if inherits or kind not in ("switch", "subagent"):
+    if inherits or kind in (*_NEW, "fork"):
         approvals.append(saved[role].approval)
 
     if inherits:
@@ -227,9 +238,9 @@ def _instead(
 
 def _options(choice: _Choice, kind: str, approvals: list[str | None]) -> str:
     """One choice, with its approval where one of these would be too loose for it."""
-    agent = choice.agent if kind == "switch" else f"--agent {choice.agent}"
+    option = {"switch": "", "automation": "--harness "}.get(kind, "--agent ")
     looser = any(_looser(approval, choice.approval) for approval in approvals)
     approval = f" --permission {choice.approval}" if looser else ""
     first, *others = choice.efforts
     more = f" (or {', '.join(others)})" if others else ""
-    return f"{agent} --model {choice.models[0]}{approval} --effort {first}{more}"
+    return f"{option}{choice.agent} --model {choice.models[0]}{approval} --effort {first}{more}"

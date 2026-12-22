@@ -18,9 +18,10 @@ from itertools import dropwhile, takewhile
 
 @dataclass(frozen=True)
 class Start:
-    kind: str  # "worker", "orchestrator", "switch", "fork" or "subagent"
+    # "worker", "orchestrator", "switch", "fork", "subagent", "automation" or "review"
+    kind: str
     project: str = ""  # "" means the current project
-    session: str = ""  # for switch and fork; "" means this session
+    session: str = ""  # for switch, fork and review; "" means this session
     agent: str = ""  # "" means not given
     model: str = ""
     effort: str = ""
@@ -34,7 +35,7 @@ class Start:
 _FIELDS = ("project", "session", "agent", "model", "effort", "approval", "name", "host")
 
 # The commands of `ao` that can start something: the kind, then the field of each argument.
-# "restore", "task" and "call" are settled later, from the options given.
+# "restore", "task", "update" and "call" are settled later, from the options given.
 _COMMANDS = {
     "spawn": ("worker",),
     "orchestrator spawn": ("orchestrator",),
@@ -43,6 +44,9 @@ _COMMANDS = {
     "session restore": ("restore", "session"),
     "subagent start": ("subagent", "brief"),
     "task start": ("task", "brief"),
+    **dict.fromkeys(("automation create", "automations create"), ("automation",)),
+    **dict.fromkeys(("automation update", "automations update"), ("update", "automation")),
+    **dict.fromkeys(("review trigger", "review execute", "review restart"), ("review", "session")),
     "call": ("call", "action"),
 }
 # Their options that take a value, and the field each one fills. The rest are switches.
@@ -62,6 +66,8 @@ _OPTIONS = {
     "kind": "kind",
     **dict.fromkeys(("account", "base", "branch", "claim-pr", "issue", "message", "mode"), ""),
     **dict.fromkeys(("org", "output", "prompt", "timeout", "tracker-provider"), ""),
+    **dict.fromkeys(("cron", "dedupe-key", "filter", "hook-secret", "hook-signature-header"), ""),
+    **dict.fromkeys(("pr", "rrule", "template-id", "timezone", "use-case"), ""),
 }
 _SHORT = {"h": "help", "m": "message", "p": "project"}
 _ON = {"1", "t", "T", "true", "True", "TRUE"}  # the values that turn a switch on
@@ -71,6 +77,9 @@ _TOOLS = {
     "session_switch": "switch",
     "session_fork": "fork",
     "subagent_start": "subagent",
+    "automation_create": "automation",
+    "automation_update": "update",
+    "review_trigger": "review",
 }
 _ACTIONS = {
     "session.spawn": "worker",
@@ -81,6 +90,9 @@ _ACTIONS = {
     "chat.session.fresh": "switch",
     "session.restore": "restore",
     "session.fork": "fork",
+    "automation.create": "automation",
+    "automation.update": "update",
+    "review.trigger": "review",
 }
 _FIRST_WORDS = {words.split()[0] for words in _COMMANDS}
 # The input of tools and actions, and the field each key fills.
@@ -457,6 +469,8 @@ def _read_input(data: object) -> dict[str, str] | None:
     """The fields that the input of a tool or an action fills. None if it is no mapping."""
     if not isinstance(data, dict):
         return None
+    if isinstance(config := data.get("agentConfig"), dict):
+        data = {**data, **config}
     return {
         _KEYS[key]: value if isinstance(value, str) else _HIDDEN
         for key, value in data.items()
@@ -470,14 +484,18 @@ def _start(
     """The start of this kind, if it is one. `changed` holds the variables that the text sets."""
     if kind == "restore":
         kind = "switch" if values.get("model") or values.get("effort") else ""
+    elif kind == "update":  # the automation keeps what is not given
+        kind = "automation" if values.keys() & {"agent", "model", "effort"} else ""
     elif kind == "task":
         kind = "worker" if values.get("worker") in _ON else ""
-    elif values.get("kind") in ("orchestrator", "subagent"):
-        kind = kind and values["kind"]
     if not kind:
         return []
+    if kind == "automation":
+        values["kind"] = ""  # This one is for the sessions it will start.
+    elif values.get("kind") in ("orchestrator", "subagent"):
+        kind = values["kind"]
     standalone = values.get("standalone") in _ON and not values.get("project")
-    home = "project" if kind in ("worker", "orchestrator") else "session"
+    home = "project" if kind in ("worker", "orchestrator", "automation") else "session"
     for field, current in _CURRENT.items():
         if values.get(field) in (None, "", current):
             unknown = field == home and current[1:-1] in changed and not standalone

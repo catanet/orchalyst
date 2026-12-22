@@ -105,6 +105,35 @@ class CommandTests(Table):
             ("ao task start Fix --worker -p p", Start("worker", project="p")),
         )
 
+    def test_automations(self):
+        self.check(
+            (
+                "ao automation create --project p --harness codex --model gpt-6.3-astra "
+                "--effort max --name Nightly --prompt 'ao spawn' --cron '0 3 * * *'",
+                Start("automation", "p", "", "codex", "gpt-6.3-astra", "max", "", "Nightly"),
+            ),
+            ("ao automations create --filter --model -p p", Start("automation", project="p")),
+            # The kind says what each run starts.
+            ("ao automation create --kind orchestrator", Start("automation")),
+            ("ao automation create --kind $K", Start("automation")),
+            ("ao automation update a-1 --model m", Start("automation", model="m")),
+            ("ao automation update --harness '' a-1", Start("automation")),
+            ("ao automations update a-1 --effort $E", Start("automation", unreadable=("effort",))),
+            ("ao automation create 'x", Start("automation", unreadable=("command",))),
+        )
+
+    def test_reviews(self):
+        self.check(
+            ("ao review trigger", Start("review")),
+            (
+                "ao review trigger p-1 --agent codex --model gpt-6.3-astra --effort max --rerun",
+                Start("review", "", "p-1", "codex", "gpt-6.3-astra", "max"),
+            ),
+            ("ao review restart --pr 5 --session p-1", Start("review", session="p-1")),
+            ("ao review execute --harness $A", Start("review", unreadable=("agent",))),
+            ("AO_SESSION_ID=p-2 ao review trigger", Start("review", unreadable=("session",))),
+        )
+
     def test_commands_that_start_nothing(self):
         self.not_found(
             "",
@@ -122,6 +151,12 @@ class CommandTests(Table):
             "ao subagent list",
             "ao task start Fix",
             "ao task start Fix --worker=false",
+            "ao automation create --dry-run",
+            "ao automation update a-1 --enabled=false --name Nightly --cron '0 3 * * *'",
+            "ao automation run a-1",
+            "ao automations list",
+            "ao review ls",
+            "ao review submit p-1",
             "ao send --session p-1 --message spawn",
             "ao spawner",
             "aoc spawn",
@@ -619,6 +654,22 @@ class CallTests(Table):
                 Start("switch", session="p-1", effort="low"),
             ),
             ("ao call session.spawn", WORKER),
+            (
+                "ao call automation.create --input '"
+                '{"projectId": "p", "kind": "orchestrator", "harness": "codex", "model": "m", '
+                '"effort": "max", "displayName": "Nightly"}\'',
+                Start("automation", "p", "", "codex", "m", "max", "", "Nightly"),
+            ),
+            (
+                """ao call automation.update --input '{"automationId":"a-1","model":"m"}'""",
+                Start("automation", model="m"),
+            ),
+            (
+                "ao call review.trigger --input '"
+                '{"sessionId": "p-1", "harness": "codex", '
+                '"agentConfig": {"model": "m", "effort": "max"}}\'',
+                Start("review", "", "p-1", "codex", "m", "max"),
+            ),
         )
 
     def test_input_that_the_command_reads(self):
@@ -686,6 +737,8 @@ class CallTests(Table):
             "ao call session.spawn --help",
             "ao call session.spawn --dry-run --input '{}'",
             "ao call session.restore --input '{\"sessionId\":\"p-1\"}'",
+            """ao call automation.update --input '{"automationId":"a-1","model":null}'""",
+            """ao call automation.run --input '{"automationId":"a-1"}'""",
             "ao call session.send --input '{\"message\":\"ao call session.spawn\"}'",
             "echo session.spawn | ao call session.list --input -",
             'ao call "$ACTION" --input "$INPUT"',
@@ -920,6 +973,17 @@ class ToolTests(unittest.TestCase):
                 Start("subagent", session="p-1", agent="codex", name="Look"),
             ),
             ("mcp__orchestrator__subagent_start", {"task": "Go"}, Start("subagent")),
+            (
+                "mcp__ao__automation_create",
+                {"projectId": "p", "displayName": "Nightly", "kind": "worker", "model": "m"},
+                Start("automation", project="p", model="m", name="Nightly"),
+            ),
+            (
+                "mcp__ao__automation_update",
+                {"automationId": "a-1", "harness": "codex"},
+                Start("automation", agent="codex"),
+            ),
+            ("mcp__ao__review_trigger", {"sessionId": "p-1"}, Start("review", session="p-1")),
             ("mcp__ao__call", {"action": "session.spawn"}, WORKER),
             (
                 "mcp__ao__call",
@@ -932,6 +996,8 @@ class ToolTests(unittest.TestCase):
         self.check(
             ("mcp__ao__session_list", {}),
             ("mcp__ao__session_restore", {"sessionId": "p-1"}),
+            ("mcp__ao__automation_update", {"automationId": "a-1", "enabled": False}),
+            ("mcp__ao__automation_list", {"projectId": "p"}),
             ("mcp__ao__session_send", {"sessionId": "p-1", "message": "ao spawn"}),
             ("mcp__ao__call", {}),
             ("mcp__ao__call", None),
