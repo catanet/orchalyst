@@ -78,7 +78,7 @@ A layer maps `orchestrator`, `worker` and `reviewer` to the fields it overrides 
 
 - **Resolution.** `resolve()` settles each value on its own, and the first match wins: the project's layer, `defaults`, the built-in default. It records where each value came from as `project`, `defaults` or `built-in`.
 - **Reading.** A missing file means no changes. A symbolic link for the folder or the file, bad JSON, an unknown or repeated key, an unknown version or value, or half of a pair raises `Issue`, which names the file and the problem. The file is never read as the defaults, which can be looser than what the user chose.
-- **Saving.** `config` saves at once, and setup saves its options only with `--apply`. `save()` requests mode 0600, replaces the file atomically, and refuses the same symbolic links and a file that no longer holds what the command read. `config` then compares this host's enrolled projects with the new settings, or with `--project` only that one, enrolled or not. If Orchestrator cannot be reached, the save stands and `config` says they were not checked.
+- **Saving.** `config` saves at once, and setup saves its options only with `--apply`. `save()` requests mode 0600, replaces the file atomically, and refuses the same symbolic links and a file that no longer holds what the command read. It compares and replaces the file while holding a lock on `~/.orchalyst/config.lock`, with the protections of the [apply lock](#setup-and-restore) but no holder note. So two saves at once cannot lose one unnoticed: the later command saves nothing, exits 3 and says to run it again. `config` then compares this host's enrolled projects with the new settings, or with `--project` only that one, enrolled or not. If Orchestrator cannot be reached, the save stands and `config` says they were not checked.
 - **Other hosts.** The file covers this host's projects only. A project on a WSL or SSH host is compared with the built-in defaults, and differences are notes rather than flags.
 - **Applied record.** Once the project's settings are verified, an apply writes `~/.orchalyst/applied-KEY.json`, where `KEY` is a hash of the project ID, with the same mode, atomic replacement and symbolic link checks. It holds the settings applied to the project, the exact model IDs and tier choices they stood for, the policy version and a hash of the project folder. An apply with nothing else to change still writes it when it is missing or different. So `config.json` says what the next setup would apply, and this record what the last one did. Setup and restore refuse a damaged record or one that names another project; checks do not read it.
 
@@ -112,7 +112,7 @@ Each check builds one report from separate reads of the project, the catalog and
 
 `merged()` replaces exactly one complete block in place, or appends one when there is none, and keeps the text around it. A block from the `orch-policy` generation is recognized and replaced the same way. Two blocks, a lone marker or a mix of generations stop the operation, since the right edit cannot be known.
 
-The policy version, `POLICY_VERSION` (now `1.1`), is separate from the application version in `orchalyst/__init__.py`. It changes only when the rules change, so an application update does not make existing enrollments look stale. The coordinator block also follows the settings, so changing those makes `check` report that the managed rules differ until setup runs again.
+The policy version, `POLICY_VERSION` (now `1.1`), is separate from the application version in `orchalyst/__init__.py`. It changes only when the rules change, so an application update does not make existing enrollments look stale. The coordinator block also names the configured agents, models and efforts and how workers are picked, so changing one of those makes `check` report that the managed rules differ until setup runs again. It names no approval mode, so `check` reports a changed one only on a line of its own.
 
 ## Setup and restore
 
@@ -192,7 +192,7 @@ Dispatch the release workflow from the default branch after comparing its head w
 | Entry points | `orchalyst/__main__.py`, `orchalyst/cli.py` (commands, dispatch and exit codes) |
 | Policy engine | `orchalyst/core.py`: hosts, catalog, profiles, managed blocks, checks, setup, restore, backups, pending-switch records and the apply lock |
 | Settings | `orchalyst/settings.py`: built-in defaults, `config.json`, how values resolve, and applied records; `orchalyst/options.py`: the command options that change them |
-| Private files | `orchalyst/files.py`: private folders and files, and the `Issue` error, shared by the engine and the settings |
+| Private files | `orchalyst/files.py`: private folders, files and locks, and the `Issue` error, shared by the engine and the settings |
 | Terminal text | `orchalyst/text.py`: `clean()` and `print_line()`, shared by the app and the commands |
 | Terminal app | `orchalyst/app/` (`launcher.py`, `ui.py`, `screens.py`, `display.py`) |
 | Install and release | `install.sh`, `orchalyst.cmd`, `scripts/build_release.py`, `.github/workflows/release.yml` |

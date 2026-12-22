@@ -38,11 +38,13 @@ NOT_SAVED = ("settings unchanged", "settings not saved", "Project settings not s
 SETUP_OUTPUT = Lock()
 
 
-class ApplyFailure(Exception):
-    def __init__(self, cause: Exception, backup_path: str):
+class SetupFailure(Exception):
+    """A setup or restore that stopped, with the lines the engine printed before that."""
+
+    def __init__(self, cause: Exception, output: str):
         super().__init__(str(cause))
         self.cause = cause
-        self.backup_path = backup_path
+        self.printed = [line.strip() for line in output.splitlines()]
 
 
 @dataclass
@@ -252,9 +254,9 @@ def host_warnings(page, messages, *, prefix=""):
 
 def error_page(exc, item):
     page = Page("Unable to complete")
-    backup_path = ""
-    if isinstance(exc, ApplyFailure):
-        backup_path = exc.backup_path
+    printed = []
+    if isinstance(exc, SetupFailure):
+        printed = exc.printed
         exc = exc.cause
     message = (
         str(exc)
@@ -268,9 +270,13 @@ def error_page(exc, item):
     remedy = error_remedy(message)
     if remedy:
         page.line(remedy, "muted")
+    for line in printed:
+        if line.startswith("note: ") and not planned_setting(line):
+            page.line(line.removeprefix("note: "), "warn")
     if item.action == "apply":
-        if backup_path:
-            page.line("Backup written: " + backup_path, "warn")
+        backup = next((line for line in printed if line.startswith("backup ")), "")
+        if backup:
+            page.line("Backup written: " + backup.removeprefix("backup "), "warn")
         else:
             page.line(
                 "If a backup was written, find it under Restore a backup or in ~/.orchalyst/backups.",
@@ -285,8 +291,11 @@ def setup_output(args, buf, *, on_start=None):
     with SETUP_OUTPUT:
         if on_start is not None:
             on_start()
-        with contextlib.redirect_stdout(buf):
-            return core.setup(args)
+        try:
+            with contextlib.redirect_stdout(buf):
+                return core.setup(args)
+        except (core.Issue, *DATA_ERRORS) as exc:
+            raise SetupFailure(exc, buf.getvalue()) from exc
 
 
 def change_line(line: str) -> tuple[str, str]:
@@ -391,21 +400,8 @@ def confirm(args, change_lines):
 
 def apply(args, *, on_start=None):
     buf = io.StringIO()
-    try:
-        operation = argparse.Namespace(**{**vars(args), "apply": True})
-        result = setup_output(operation, buf, on_start=on_start)
-    except (core.Issue, *DATA_ERRORS) as exc:
-        backup_path = next(
-            (
-                line.removeprefix("  backup ")
-                for line in buf.getvalue().splitlines()
-                if line.startswith("  backup ")
-            ),
-            "",
-        )
-        if backup_path:
-            raise ApplyFailure(exc, backup_path) from exc
-        raise
+    operation = argparse.Namespace(**{**vars(args), "apply": True})
+    result = setup_output(operation, buf, on_start=on_start)
     status = "Saved" if result == 0 else "Incomplete"
     page = Page(status + "  /  " + args.project)
     lines = [line.strip() for line in buf.getvalue().splitlines() if line.strip()]

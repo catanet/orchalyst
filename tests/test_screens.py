@@ -112,27 +112,57 @@ class ScreenTests(unittest.TestCase):
                 path.write_text("{", encoding="utf-8")
                 entry = screens.Entry("Backup", "", "preview", ("p", str(path)))
                 with self.subTest(name=name):
-                    with self.assertRaises(core.Issue) as refused:
+                    with self.assertRaises(screens.SetupFailure) as refused:
                         screens.open_page(entry)
                     page = screens.error_page(refused.exception, entry)
                     self.assertEqual(page.lines, [(str(refused.exception), "warn"), remedy])
 
-    def test_apply_failure_reports_written_backup(self):
+    def test_a_refused_preview_shows_the_notes_that_explain_it(self):
+        notes = [
+            "codex: call agent.models: not signed in (exit 1)",
+            "Unverified families: astra, sol, terra",
+        ]
         fixture = Fixture()
-        with tempfile.TemporaryDirectory() as temp, patch.object(
-            core, "ROOT", Path(temp)
-        ), patch.object(core, "Host", return_value=fixture), patch.object(
-            core, "write_config", side_effect=core.Issue("Synthetic write refused.")
+        claude = {name: m for name, m in catalog().items() if m["agent"] == "claude-code"}
+        entry = screens.Entry("p", "", "preview", ("p", None))
+        with temp_env(), patch.object(core, "Host", return_value=fixture), patch.object(
+            fixture, "catalog", return_value=(claude, notes)
         ):
-            preview = screens.preview("p")
-            confirmation = screens.open_page(preview.items[-1])
-            apply = confirmation.items[-1]
-            with self.assertRaises(screens.ApplyFailure) as failure:
-                screens.open_page(apply)
-            error = screens.error_page(failure.exception, apply)
-            (backup,) = (Path(temp) / "backups").glob("*.json")
-            self.assertEqual(error.title, "Unable to complete")
-            self.assertIn(("Backup written: " + str(backup), "warn"), error.lines)
+            with self.assertRaises(screens.SetupFailure) as refused:
+                screens.open_page(entry)
+        page = screens.error_page(refused.exception, entry)
+        self.assertIn("worker: codex does not offer astra at max.", str(refused.exception))
+        self.assertEqual(
+            page.lines, [(text, "warn") for text in (str(refused.exception), *notes)]
+        )
+
+    def test_apply_failure_reports_the_backup_and_notes_but_no_planned_setting(self):
+        note = "AGENTS.md points outside the project. Not inspected."
+        fixture = Fixture()
+        for cause in (core.Issue("Synthetic write refused."), OSError("Synthetic failure.")):
+            name = type(cause).__name__
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp, patch.object(
+                core, "ROOT", Path(temp)
+            ), patch.object(core, "Host", return_value=fixture), patch.object(
+                fixture, "catalog", return_value=(catalog(), [note])
+            ), patch.object(core, "write_config", side_effect=cause):
+                preview = screens.preview("p")
+                confirmation = screens.open_page(preview.items[-1])
+                apply = confirmation.items[-1]
+                with self.assertRaises(screens.SetupFailure) as failure:
+                    screens.open_page(apply)
+                error = screens.error_page(failure.exception, apply)
+                (backup,) = (Path(temp) / "backups").glob("*.json")
+                planned = [line for line, _ in preview.lines if line.startswith("Bypass permissions")]
+                self.assertTrue(planned)
+                self.assertEqual(error.title, "Unable to complete")
+                reason = str(cause) if name == "Issue" else name
+                self.assertTrue(error.lines[0][0].startswith(reason), error.lines[0])
+                self.assertEqual(error.lines[1:], [
+                    (note, "warn"),
+                    ("Backup written: " + str(backup), "warn"),
+                    ("Check current settings before retrying or restoring.", "muted"),
+                ])
 
     def test_apply_heading_reflects_setup_and_restore_status(self):
         for action in ("setup", "restore"):

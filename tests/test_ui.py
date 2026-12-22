@@ -162,6 +162,12 @@ class KeyTests(unittest.TestCase):
                 def start_check():
                     app.create_background_task(check())
 
+                def unhandled(loop, context):
+                    # By default the application prints the error and waits for Enter.
+                    failures.append(context.get("exception") or RuntimeError(context["message"]))
+                    app.exit()
+
+                app._handle_exception = unhandled
                 app.pre_run_callables.append(start_check)
                 return app
 
@@ -370,6 +376,27 @@ class KeyTests(unittest.TestCase):
                 release_write.set()
 
         with patch.object(core, "setup", side_effect=setup):
+            self.drive(scenario, open_page)
+
+    def test_a_refused_preview_opens_the_error_page(self):
+        def open_page(item):
+            if item.action == "projects":
+                page = screens.Page("Projects")
+                page.item("Preview p", "", "preview", ("p", None))
+                return page
+            return screens.open_page(item)
+
+        async def scenario(press, expect, _resize):
+            await expect("› Projects")
+            press(Keys.ControlM)
+            await expect("› Preview p")
+            press(Keys.ControlM)
+            await expect("Unable to complete")
+            await expect("Synthetic refusal.")
+            press(Keys.ControlM)
+            await expect("› Preview p")
+
+        with patch.object(core, "setup", side_effect=core.Issue("Synthetic refusal.")):
             self.drive(scenario, open_page)
 
     def test_toggle_keeps_cursor(self):

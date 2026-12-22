@@ -1,8 +1,11 @@
-"""Private state files: folders and files only their owner can open, and the error they raise."""
+"""Private state files: folders, files and locks only their owner can open, and their error."""
 
+import errno
 import json
 import os
+import stat
 import sys
+from contextlib import contextmanager
 
 
 class Issue(Exception):
@@ -90,3 +93,95 @@ def remove_private(file):
         file.unlink(missing_ok=True)
     except OSError:
         raise Issue(f"Cannot remove {file}.") from None
+
+
+# Windows locks are mandatory over their byte range, so lock a byte past anything in the file.
+LOCK_OFFSET = 1 << 20
+
+
+def lock_issue(lock, reason):
+    return Issue(f"{reason}: {lock}. Nothing was changed.")
+
+
+def take_lock(fd):
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def release_lock(fd):
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def contended(exc):
+    if sys.platform == "win32":
+        return exc.errno in (errno.EACCES, errno.EDEADLK)
+    return isinstance(exc, BlockingIOError)
+
+
+def open_lock(lock):
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        return os.open(lock, flags, 0o600)
+    except PermissionError:
+        if sys.platform == "win32":
+            raise
+    # A file of this user's with no group or other access, such as one created under umask
+    # 0277, is repaired in place so every holder keeps locking the same file.
+    found = os.lstat(lock)
+    if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o077:
+        raise PermissionError(lock)
+    os.chmod(lock, 0o600)
+    return os.open(lock, flags, 0o600)
+
+
+@contextmanager
+def hold_lock(lock, name, busy):
+    """Hold the lock on a file, or refuse at once with busy(fd) while another process has it.
+
+    The operating system releases the lock when its process exits, crash included, so a
+    leftover lock file never blocks a later command and nothing has to guess at staleness.
+    """
+    try:
+        if lock.parent.is_symlink() or lock.is_symlink():
+            raise lock_issue(lock, f"Refusing a symlink in the {name} lock path")
+        private_dir(lock.parent)
+        fd = open_lock(lock)
+    except PermissionError:
+        remedy = "Make it readable and writable by your user only (chmod 600)"
+        raise lock_issue(lock, f"Cannot open the {name} lock. {remedy}") from None
+    except OSError:
+        raise lock_issue(lock, f"Cannot open the {name} lock") from None
+    try:
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, os.lstat(lock)):
+                raise lock_issue(lock, f"Expected a regular {name} lock file")
+            # The creating open honors the umask; set exactly owner read and write.
+            if sys.platform != "win32" and stat.S_IMODE(opened.st_mode) != 0o600:
+                os.fchmod(fd, 0o600)
+            take_lock(fd)
+        except OSError as exc:
+            if contended(exc):
+                raise Issue(busy(fd)) from None
+            raise lock_issue(lock, f"Cannot take the {name} lock") from None
+        try:
+            yield fd
+        finally:
+            release_lock(fd)
+    finally:
+        os.close(fd)

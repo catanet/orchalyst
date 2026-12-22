@@ -5,7 +5,7 @@ import json
 
 from tests.helpers import written
 from tests.test_cli import CliCase
-from orchalyst import core, settings
+from orchalyst import core, files, settings
 from orchalyst.app import screens
 
 
@@ -129,6 +129,21 @@ class SettingsFlowTests(CliCase):
         self.assertIsNotNone(settings.load_applied(core.ROOT, "p"))
         self.invoke(0, "check", "p")
 
+    def test_a_change_refused_during_another_save_works_when_run_again(self):
+        for command in (
+            ("config", "--only", "opus"),
+            ("setup", "p", "--worker", "--effort", "high", "--apply"),
+        ):
+            with self.subTest(command=command[0]):
+                before, config = self.daemon(), settings.load(core.ROOT)
+                with files.hold_lock(self.config.with_suffix(".lock"), "settings", str):
+                    _, err = self.invoke(3, *command)
+                self.assertIn("Nothing was saved. Run the command again.", err)
+                self.assertEqual(self.daemon(), before)
+                self.assertEqual(settings.load(core.ROOT), config)
+                self.invoke(0, *command)
+                self.assertNotEqual(settings.load(core.ROOT), config)
+
     def test_a_damaged_applied_record_stops_setup_and_restore_until_it_is_removed(self):
         original = self.daemon()
         self.invoke(0, "setup", "p", "--apply")
@@ -156,7 +171,7 @@ class SettingsFlowTests(CliCase):
         before = self.daemon()
         confirm = screens.open_page(screens.preview("p").items[-1])
         self.invoke(0, "config", "--worker", "--effort", "high")
-        with self.assertRaisesRegex(core.Issue, "Open a new preview"):
+        with self.assertRaisesRegex(screens.SetupFailure, "Open a new preview"):
             screens.open_page(confirm.items[-1])
         self.assertEqual(self.daemon(), before)
         self.assertEqual(written(core.ROOT), ["config.json"])

@@ -50,7 +50,7 @@ class TerminalTests(unittest.TestCase):
             self.assertEqual(confirm.items[confirm.index].action, "back")
             spy.assert_not_called()
             f.p["config"]["autoInjectCI"] = True
-            with self.assertRaisesRegex(core.Issue, "changed"):
+            with self.assertRaisesRegex(screens.SetupFailure, "changed"):
                 screens.open_page(confirm.items[-1])
             spy.assert_not_called()
 
