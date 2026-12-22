@@ -56,13 +56,12 @@ class ScreenTests(unittest.TestCase):
 
         for old, new, lines in (
             (("", auto, auto), ("", auto, bypass), ["WARNING: worker approval auto -> bypass-permissions"]),
-            ((bypass, auto, auto), (bypass, auto, ""), [
-                "WARNING: worker approval auto -> bypass-permissions (project-wide)",
+            ((bypass, auto, "default"), (bypass, auto, ""), [
+                "WARNING: worker approval default -> bypass-permissions (project-wide)",
             ]),
-            (("", auto, ""), ("", bypass, ""), [
-                "WARNING: orchestrator approval auto -> bypass-permissions",
-                "WARNING: worker approval auto (from the orchestrator) -> "
-                "bypass-permissions (from the orchestrator)",
+            (("", "", ""), ("", bypass, ""), [
+                "WARNING: orchestrator approval unset -> bypass-permissions",
+                "WARNING: worker approval unset -> bypass-permissions (from the orchestrator)",
             ]),
             ((bypass, "", ""), (bypass, bypass, bypass), [
                 "orchestrator approval bypass-permissions (project-wide) -> bypass-permissions",
