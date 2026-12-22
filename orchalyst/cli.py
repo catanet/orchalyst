@@ -6,6 +6,7 @@ import argparse
 import io
 import os
 import sys
+from dataclasses import replace
 from typing import NoReturn
 
 from . import __version__, core, settings
@@ -104,7 +105,8 @@ def run(args_in):
         "config",
         help="Show or change what each role runs. A change is saved at once.",
         description="Show what each role runs, or save a change at once. A project changes only "
-        "when you run setup, so config then names the ones that do not match yet.",
+        "when you run setup, so config then names the ones that do not match yet or keep another "
+        "value.",
     )
     config.add_argument(
         "--project", action="append", metavar="ID",
@@ -204,6 +206,8 @@ def run_config(args, change: settings.Edit | None) -> int:
     print_line("orchalyst settings for", f"project {pid}" if pid else "all projects")
     if change is None:
         show_settings(new)
+        if config["projects"] and not pid:
+            print_line("  projects with their own settings:", ", ".join(sorted(config["projects"])))
         return 0
     lines = settings.changed_values(old, new)
     for line in lines:
@@ -212,7 +216,15 @@ def run_config(args, change: settings.Edit | None) -> int:
         print_line("  no settings changes")
     else:
         print_line("  saved" if lines else "  saved, with the same values")
-    name_projects(config, pid)
+    if not pid:
+        name_own_settings(config, in_full(change, old, new))
+    approvals = [
+        role
+        for role in ("worker", "orchestrator", "reviewer")
+        if old[role]["approval"] != new[role]["approval"]
+        or "approval" in change.roles.get(role, {})
+    ]
+    name_projects(config, pid, approvals)
     return 0
 
 
@@ -223,28 +235,117 @@ def show_settings(plain):
         print_line(f"  {label:12}  {value:{width}}  {origin}".rstrip())
 
 
-def name_projects(config, pid):
-    """Name each enrolled project that setup would now change. The save stands if this fails."""
+def own_values(config, project):
+    """The values a project sets itself, each under its name."""
+    layer = config["projects"].get(project, {})
+    values = {
+        f"{role} {key}": layer[role][key]
+        for role in settings.ALL_ROLES
+        for key in settings.FIELDS
+        if key in layer.get(role, {})
+    }
+    if "mode" in layer:
+        plain = settings.as_dict(settings.resolve(config, project))
+        values["workers"] = settings.overview(plain)[-1][1]
+    return values
+
+
+def in_full(change, old, new):
+    """The change with the agent and model that came along with it in the defaults."""
+    roles = {role: dict(fields) for role, fields in change.roles.items()}
+    before, after = ([plain["worker"][key] for key in ("agent", "model")] for plain in (old, new))
+    # Without --only or --prefer, the worker they chose is gone too. A reset drops any by itself.
+    if change.by_task and before != after and not {"all", "worker"} & set(change.reset):
+        roles.setdefault("worker", {}).setdefault("agent", after[0])
+    for role, fields in roles.items():
+        if "agent" in fields:
+            fields["model"] = new[role]["model"]
+    return replace(change, roles=roles)
+
+
+def name_own_settings(config, change):
+    """Name each project that a change to the defaults does not reach, as it has its own values."""
+    for project in sorted(config["projects"]):
+        own = own_values(config, project)
+        after = own_values(settings.edit(config, project, change), project)
+        kept = [f"{name} {value}" for name, value in own.items() if after.get(name) != value]
+        if kept:
+            print_line(f"  {project} keeps its own settings:", "; ".join(kept))
+            print_command("To do the same there", project, change)
+
+
+def print_command(label, project, change):
+    """Print the command for one project. An ID that needs quoting gets none."""
+    if valid_project(project):
+        print_line(f"    {label}: orchalyst config --project {project}", write_change(change))
+
+
+def name_projects(config, pid, approvals):
+    """Name the enrolled projects that do not follow the settings yet, or cannot be checked.
+
+    `approvals` holds the roles whose approval was just set. The save stands either way.
+    """
     try:
         h = core.Host()
-        models, _ = h.catalog()
-        rows = [{"id": pid}] if pid else h.get("project", "ls", "--json")["projects"] or []
-        ids = [row["id"] for row in rows]
+        listed = [row["id"] for row in h.get("project", "ls", "--json")["projects"] or []]
+        models, notes = h.catalog()
     except FAILURES as exc:
         print_line("  projects not checked:", reason(exc))
         return
-    for project in ids:
+    why = not_offered(models, notes, settings.resolve(config, pid))
+    unchecked = {why: []} if why else {}
+    for project in [pid] if pid else listed:
         try:
+            if project not in listed:
+                raise Issue("not registered on this host")
             p = h.project(project)
-            enrolled = core.rule_parts(p["config"].get("orchestratorRules", ""))[1]
-            if not enrolled and not pid:
-                continue
-            mode, _ = core.source_rules(p)
-            wanted = core.proposed(p, models, mode, settings.resolve(config, project))
-            if wanted != p["config"]:
-                print_line(f"  {project} does not match yet. Run: orchalyst setup {project}")
+            if pid or core.rule_parts(p["config"].get("orchestratorRules", ""))[1]:
+                compare_project(p, settings.resolve(config, project), models, notes, approvals)
         except FAILURES as exc:
-            print_line(f"  {project} not checked:", reason(exc))
+            unchecked.setdefault(reason(exc), []).append(project)
+    for why, projects in unchecked.items():
+        names = ", ".join(map(str, projects))
+        print_line(f"  {names} not checked:" if projects else "  note:", why)
+
+
+def compare_project(p, s, models, notes, approvals):
+    """Say where a project does not get an approval just set, and whether setup would change it."""
+    pid = p["id"]
+    if "reviewer" in approvals and len(p["config"].get("reviewers") or []) > 1:
+        approvals = [role for role in approvals if role != "reviewer"]
+        print_line(f"  {pid} has more than one reviewer, and setup leaves that list alone")
+    on_bypass = [
+        role
+        for role in approvals
+        if getattr(s, role).approval == "keep"
+        and core.approval(p["config"], role) == "bypass-permissions"
+    ]
+    if on_bypass:
+        print_line(
+            f"  {pid} stays on bypass-permissions for the {' and '.join(on_bypass)}, "
+            "since keep leaves it alone"
+        )
+        default = settings.Edit(roles={role: {"approval": "default"} for role in on_bypass})
+        print_command("To change it", pid, default)
+    why = not_offered(models, notes, s)
+    if why:
+        raise Issue(why)
+    mode, _ = core.source_rules(p)
+    if core.proposed(p, models, mode, s) != p["config"]:
+        print_line(f"  {pid} does not match yet. Run: orchalyst setup {pid}")
+
+
+def not_offered(models, notes, s):
+    """Which roles this host cannot run, and why. Empty if it can run them all."""
+    offered = core.targets(models, s)
+    reasons = []
+    for role in settings.ALL_ROLES:
+        if role not in offered:
+            # A catalog that could not be read says nothing about what its agent offers.
+            agent = getattr(s, role).agent
+            failed = [note for note in notes if note.startswith(agent + ": ")]
+            reasons += failed or [core.unavailable(s, role)]
+    return "; ".join(dict.fromkeys(reasons))
 
 
 def reason(exc):

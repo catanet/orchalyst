@@ -54,8 +54,9 @@ def add_settings_options(parser: argparse.ArgumentParser) -> None:
         choices=APPROVALS, type=lambda text: "bypass-permissions" if text == "bypass" else text,
     )
     add(
-        "--reset", "Drop what was set for the role before it, or everything without one. For the "
-        "worker, that includes --only and --prefer.",
+        "--reset", "Drop what was set for the role before it, or for every role without one. For "
+        "the worker, that includes --only and --prefer. With a project, only its own settings go. "
+        "Without one, only your defaults do.",
         nargs=0,
     )
     add("--only", "Run every worker on this model.", metavar="MODEL", type=model_name)
