@@ -328,6 +328,34 @@ def targets(models, s: Settings) -> dict[str, Role]:
     return result
 
 
+def usable(s, profile):
+    """The agents and model families that these settings can start. Inherit projects have no tiers."""
+    roles = [getattr(s, name) for name in ALL_ROLES]
+    families = {settings.family(role.model) for role in roles}
+    if s.mode == "by-task" and profile != "inherit":
+        families.update(LINES.get(s.prefer, AGENTS))
+    return {*families, *(role.agent for role in roles), *(AGENTS[f] for f in families if f)}
+
+
+def gaps(models, notes, used):
+    """Split what Host.catalog() could not find: flags for what is used, and notes for the rest."""
+    missing = AGENTS.keys() - models.keys()
+    flags, unused = [], []
+    for note in notes:
+        agent = note.partition(":")[0]
+        if agent in used:
+            flags.append(note)
+        elif agent in AGENTS.values():
+            unused.append(note + ". The settings do not use it.")
+    for lines, label, families in (
+        (flags, "Unverified families: ", missing & used),
+        (unused, "Unverified families that the settings do not use: ", missing - used),
+    ):
+        if families:
+            lines.append(label + ", ".join(sorted(families)))
+    return flags, unused
+
+
 def unavailable(s, name):
     """Say which model and effort a role without a target asked for."""
     role = getattr(s, name)
@@ -701,15 +729,18 @@ def check(args):
     h = Host()
     s = settings.resolve(settings.load(ROOT), args.project)
     p = h.project(args.project)
-    models, warnings = h.catalog()
+    models, missing = h.catalog()
     ss = h.sessions(args.project)
     result = inspect_project(h, p, models, ss, s, args.worker, args.tier, args.requested_model)
     if not args.worker:
         include_reviews(result, h, ss, args.reviews)
-    result["issues"].extend(warnings)
+    flags, unused = gaps(models, missing, usable(s, result["profile"]))
+    result["issues"].extend(flags)
+    result["notes"].extend(unused)
     selections = {tier: routes(models, tier, s) for tier in FAMILIES}
     result["choices"] = selections
-    for tier, options in selections.items():
+    # An inherit project starts its saved default, whatever the tier.
+    for tier, options in selections.items() if result["profile"] != "inherit" else ():
         if not options:
             result["issues"].append(f"{tier}: no verified choice. Ask before delegating this tier.")
         elif len(options) == 1 and s.mode == "by-task" and not s.prefer:
@@ -786,18 +817,22 @@ def inventory_host(h, history=False):
     # This file covers this host's projects. The others are compared with the built-in defaults.
     config = {"defaults": {}, "projects": {}} if h.external else settings.load(ROOT)
     projects = h.get("project", "ls", "--json")["projects"] or []
-    out = {"host": h.name, "projects": [], "warnings": []}
+    out = {"host": h.name, "projects": [], "warnings": [], "notes": []}
     if not projects:
         return out
-    models, notes = h.catalog()
-    out["warnings"].extend(notes)
+    models, missing = h.catalog()
+    # Another host's own settings could use anything.
+    used = {*AGENTS, *AGENTS.values()} if h.external else set()
     ss = h.sessions()
     out["catalog"] = {family: models[family]["id"] for family in AGENTS if family in models}
     for entry in projects:
         pid = entry["id"]
         try:
             p = h.project(pid)
-            result = inspect_project(h, p, models, ss, settings.resolve(config, pid))
+            own = settings.resolve(config, pid)
+            result = inspect_project(h, p, models, ss, own)
+            if not h.external:
+                used |= usable(own, result["profile"])
             result["defaults"] = {r: saved(p["config"], r) for r in ROLES}
             result["active_workers"] = sum(
                 1 for s in ss if s.get("projectId") == pid and s.get("role") == "worker"
@@ -809,6 +844,8 @@ def inventory_host(h, history=False):
             if "GRANT_REFUSED" in str(e):
                 raise
             out["warnings"].append(f"{pid}: {e}")
+    flags, out["notes"] = gaps(models, missing, used)
+    out["warnings"][:0] = flags
     return out
 
 
@@ -897,6 +934,8 @@ def inventory(args):
             )
             for msg in row["warnings"]:
                 print_line("  ! " + msg)
+            for msg in row.get("notes", []):
+                print_line("  - " + msg)
             for item in row["projects"]:
                 show_check(item)
     return int(any(r["warnings"] or any(p["issues"] for p in r["projects"]) for r in rows))
