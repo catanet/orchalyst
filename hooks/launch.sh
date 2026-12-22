@@ -14,7 +14,7 @@ if [ "$1" = start ]; then
         *[!.][Aa][Oo][!/-]* | *'"mcp__'*) ;;
         # To the shell, 'a'o, "a"o and a\o are "ao" too. In JSON, \" is a quote and \\ a backslash.
         *[Aa][\'\"\\][Oo]* | *[Aa][\'\"\\][\'\"\\][Oo]*) ;;
-        *[Aa][\'\"\\][\'\"\\][\'\"\\][Oo]* | *[Aa][\'\"\\][\'\"\\][\'\"\\][\'\"\\][Oo]*) ;;
+        *[Aa][\'\"\\][\'\"\\][\'\"\\]*) ;; # The "o" can follow after any number of them.
         *) exit 0 ;;
     esac
     case $input in

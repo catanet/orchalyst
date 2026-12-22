@@ -29,6 +29,8 @@ HIDDEN_STARTS = (
     '"a""o" spawn',
     "'a'\"o\" spawn",
     r"a\o spawn",
+    "a''''''o spawn",
+    'a""""""""o spawn',
     "V=spawn; ao $V",
 )
 
