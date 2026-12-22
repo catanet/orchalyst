@@ -415,6 +415,49 @@ class CliTests(CliCase):
         self.assertEqual(remote["host"], "ssh:demo")
         self.assertTrue(remote["warnings"])
 
+    def test_inventory_flags_changed_rules_here_and_on_another_host(self):
+        """The settings kept there can explain other models, but no other rules on reviews."""
+        h = Fixture()
+        h.live.update(model="claude-opus-5-5", effort="xhigh")
+        native = "Never use the built-in PR reviewer"
+        differ = "  ! Managed rules differ. Review setup."
+        private = "  ! Private orchestrator review instructions missing or changed."
+        relay = "You are a relay, not a coordinator."
+        for own, profile, ban, flag in (
+            ("", "adaptive", native, private),
+            ("A spawn names no agent.", "inherit", native, private),
+            (relay, "relay", "Never launch or publish PR reviews", differ),
+        ):
+            h.p["config"]["orchestratorRules"] = own
+            with patch.object(core, "Host", return_value=h):
+                self.invoke(0, "setup", "p", "--prefer", "opus", "--apply")
+            rules = h.p["config"]["orchestratorRules"]
+            older = rules.replace(f" {core.POLICY_VERSION} / ", " 1.0 / ")
+            changed = rules.replace(ban, ban.replace("Never", "Always"))
+            missing = "\n".join(x for x in rules.split("\n") if ban not in x)
+            for case, text, here, there in (
+                ("as saved", rules, [], []),
+                # Setup updates an older block here. The same rules are right on another host.
+                ("written by 1.0", older, [differ], []),
+                ("reversed", changed, [differ], [flag]),
+                ("right only above it", core.review_policy(True) + changed, [differ], [flag]),
+                ("missing", missing, [differ], [flag]),
+            ):
+                h.p["config"]["orchestratorRules"] = text
+                for external, flags in ((False, here), (True, there)):
+                    with (
+                        self.subTest(profile=profile, rules=case, external=external),
+                        patch.object(core, "Host", return_value=h),
+                        patch.object(h, "external", external),
+                        patch.object(h, "get", return_value={"projects": [{"id": "p"}]}),
+                        patch.object(h, "sessions", return_value=[h.live]),
+                    ):
+                        out, _ = self.invoke(len(flags), "inventory", "--local")
+                        self.assertEqual(
+                            [x for x in out.splitlines() if x.startswith(("p [", "  ! "))],
+                            [f"p [{profile}] {'REVIEW' if flags else 'OK'}", *flags],
+                        )
+
     def test_errors_are_one_line_and_do_not_leak_exception_data(self):
         out, err = self.invoke(2, "check", "p", "--" + HOSTILE)
         self.assertTrue(err.replace("\n", "").isprintable())
