@@ -784,6 +784,26 @@ class SettingsTests(Case):
         self.assertEqual(self.restore(), 0)
         self.assertNotIn("More than one reviewer", self.output.getvalue())
 
+    def test_several_reviewers_need_no_reviewer_that_this_host_offers(self):
+        entries = [{"harness": "codex"}, {"harness": "claude-code"}]
+        self.h.p["config"]["reviewers"] = copy.deepcopy(entries)
+        before = self.h.project("p")["config"]
+        self.args.change = Edit(roles={"reviewer": {"effort": "minimal"}})
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.h.p["config"]["reviewers"], entries)
+        for role in core.ROLES:
+            self.assertEqual(self.h.p["config"][role], self.desired[role])
+        first, record = self.backup(), self.record()
+        self.assertEqual(sorted(record["targets"]), ["orchestrator", "worker"])
+        # The next setup reads that record from its file, and a restore from a backup.
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.restore(self.newest()), 0)
+        self.assertEqual(self.record(), record)
+        self.assertEqual(self.restore(first), 0)
+        self.assertIsNone(self.record())
+        self.assertEqual(self.h.p["config"], before)
+
 
 class OverrideTests(Case):
     """Setup with settings options: the project's override is previewed, then saved with it."""
@@ -1166,22 +1186,22 @@ class AppliedRecordTests(Case):
         core.ROOT.mkdir()
         file = settings.applied_file(core.ROOT, "p")
         for content in ("{", '{"version": 1, "project": "other"}'):
-            file.write_text(content)
+            file.write_text(content, encoding="utf-8")
             with self.subTest(content), self.assertRaisesRegex(core.Issue, "applied-"):
                 core.setup(self.args)
-            self.assertEqual(file.read_text(), content)
+            self.assertEqual(file.read_text(encoding="utf-8"), content)
         self.assert_original()
         self.assertEqual(written(core.ROOT), [file.name])
 
     def test_a_restore_puts_back_the_record_its_backup_holds(self):
         self.assertEqual(core.setup(self.args), 0)
         first, backup = self.record(), self.backup()
-        self.assertIsNone(json.loads(backup.read_text())["applied"])
+        self.assertIsNone(json.loads(backup.read_text(encoding="utf-8"))["applied"])
         self.configure(Edit(roles={"worker": {"effort": "high"}}))
         self.assertEqual(core.setup(self.args), 0)
         self.assertNotEqual(self.record(), first)
         newest = max(core.ROOT.glob("backups/*.json"), key=lambda path: path.name)
-        self.assertEqual(json.loads(newest.read_text())["applied"], first)
+        self.assertEqual(json.loads(newest.read_text(encoding="utf-8"))["applied"], first)
         self.assertEqual(self.restore(newest), 0)
         self.assertEqual(self.record(), first)
         self.assertEqual(self.restore(backup), 0)
@@ -1231,11 +1251,11 @@ class AppliedRecordTests(Case):
             "claude-sonnet-5-5, gpt-6.1-terra, gpt-6.2-sol, gpt-6.3-astra",
         ])
         # Anyone can edit a backup, so a value that no setup left there shows too.
-        backup = json.loads(file.read_text())
+        backup = json.loads(file.read_text(encoding="utf-8"))
 
         def edited(**parts):
             backup["applied"] = {**self.record(), **parts}
-            file.write_text(json.dumps(backup))
+            file.write_text(json.dumps(backup), encoding="utf-8")
             return self.record_lines(file)
 
         targets = self.record()["targets"]
@@ -1264,18 +1284,18 @@ class AppliedRecordTests(Case):
         self.configure(Edit(roles={"worker": {"effort": "high"}}))
         self.assertEqual(core.setup(self.args), 0)
         file, held, ready = self.newest(), self.record(), self.h.project("p")
-        backup, other = json.loads(file.read_text()), self.record()
+        backup, other = json.loads(file.read_text(encoding="utf-8")), self.record()
         other["targets"]["worker"]["approval"] = "auto"
 
         def edit_the_backup():
-            file.write_text(json.dumps({**backup, "applied": other}))
+            file.write_text(json.dumps({**backup, "applied": other}), encoding="utf-8")
 
         def edit_the_record():
             settings.save_applied(core.ROOT, "p", other)
 
         for edit in (edit_the_backup, edit_the_record):
             with self.subTest(edit.__name__):
-                file.write_text(json.dumps(backup))
+                file.write_text(json.dumps(backup), encoding="utf-8")
                 settings.save_applied(core.ROOT, "p", held)
                 args = self.restoring(file)
                 self.assertEqual(core.setup(args), 0)
@@ -1291,7 +1311,7 @@ class AppliedRecordTests(Case):
         moved = self.h.project("p")
         self.configure(Edit(roles={"worker": {"effort": "high"}}))
         self.assertEqual(core.setup(self.args), 0)
-        self.assertIsNone(json.loads(self.newest().read_text())["applied"])
+        self.assertIsNone(json.loads(self.newest().read_text(encoding="utf-8"))["applied"])
         self.assertEqual(self.restore(self.newest()), 0)
         self.assertEqual(self.h.p, moved)
         self.assertIsNone(self.record())
@@ -1441,12 +1461,12 @@ class BackupTests(Case):
             "originalHash": core.digest(self.original["config"]),
             "oldSession": chat,
             "targetSession": target,
-        }))
+        }), encoding="utf-8")
         return file
 
     def test_a_new_backup_lists_its_fields(self):
         self.assertEqual(core.setup(self.args), 0)
-        backup = json.loads(self.newest().read_text())
+        backup = json.loads(self.newest().read_text(encoding="utf-8"))
         self.assertEqual(backup["managed"], [*self.SIX, "reviewers"])
         self.assertEqual(backup["before"]["reviewers"], [{"harness": "codex"}])
 
@@ -1528,7 +1548,7 @@ class BackupTests(Case):
                 before = self.h.project("p")
                 self.assertEqual(core.setup(self.args), 0)
                 file = self.newest()
-                backup = json.loads(file.read_text())
+                backup = json.loads(file.read_text(encoding="utf-8"))
                 self.assertEqual(backup["managed"], list(self.SIX))
                 self.assertEqual(backup["before"], self.six(before["config"]))
                 if wait:  # The switch back stays queued, and lands before the second try.
@@ -1551,7 +1571,7 @@ class BackupTests(Case):
         self.assert_original()
         self.assertNotIn("reviewer ", self.output.getvalue())
         # Undoing that restore covers the same six fields.
-        undo = json.loads(self.newest().read_text())
+        undo = json.loads(self.newest().read_text(encoding="utf-8"))
         self.assertEqual(undo["managed"], list(self.SIX))
         self.h.p["config"]["reviewers"] = [{"harness": "codex"}]
         self.assertEqual(self.restore(self.newest(), align=False), 0)
@@ -1580,7 +1600,7 @@ class BackupTests(Case):
         old = list(self.selection)
         goal = ["claude-code", "opus", "max"]
         source = self.set_up_by_1_0({"id": "p-1", "selection": old}, goal)
-        after = json.loads(source.read_text())["expectedHash"]
+        after = json.loads(source.read_text(encoding="utf-8"))["expectedHash"]
         # When the switch lands, the daemon also saves the chat's alias as the project's model.
         # The chat's model did not change, so only the record's proof explains that edit.
         landed = copy.deepcopy(self.h.p["config"])
@@ -1615,7 +1635,7 @@ class BackupTests(Case):
     def test_new_fields_are_checked_before_a_restore_is_planned(self):
         self.assertEqual(core.setup(self.args), 0)
         source = self.newest()
-        record = json.loads(source.read_text())
+        record = json.loads(source.read_text(encoding="utf-8"))
         before = record["before"]
         six = {key: value for key, value in before.items() if key != "reviewers"}
         applied = self.record()
@@ -1648,10 +1668,10 @@ class BackupTests(Case):
             with self.subTest(label), self.assertRaisesRegex(
                 core.Issue, "Backup file is unreadable or incomplete"
             ):
-                source.write_text(json.dumps(bad))
+                source.write_text(json.dumps(bad), encoding="utf-8")
                 self.restore(source)
         self.assertEqual(self.h.p, ready)
-        source.write_text(json.dumps(dict(record, applied=applied)))
+        source.write_text(json.dumps(dict(record, applied=applied)), encoding="utf-8")
         self.assertEqual(self.restore(source), 0)
         self.assert_original()
         self.assertEqual(self.record(), applied)

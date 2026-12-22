@@ -1098,6 +1098,17 @@ class ProposalTests(unittest.TestCase):
         # Only an edited backup can bring back a different list. It still shows.
         self.assertIn("reviewers updated", op.changes(new, {**new, "reviewers": entries[:1]}))
 
+    def test_a_longer_reviewer_list_needs_no_reviewer_target(self):
+        entries = [{"harness": "codex"}, {"harness": "claude-code"}]
+        expected = self.propose(reviewers=entries)
+        self.h = Fixture()
+        new = self.propose(configured(reviewer={"effort": "minimal"}), reviewers=entries)
+        for key in ("orchestrator", "worker", "reviewers"):
+            self.assertEqual(new[key], expected[key])
+        s = configured(worker={"model": "gpt-6.9-astra"}, reviewer={"effort": "minimal"})
+        with self.assertRaisesRegex(op.Issue, r"^worker: codex does not offer gpt-6\.9-astra at max\. "):
+            self.propose(s, reviewers=entries)
+
     def test_a_provider_mode_blocks_a_change_of_agent(self):
         config = {"mode": "plan"}
         for name, saved in (

@@ -1509,6 +1509,25 @@ class ConfigTests(CliCase):
         out, _ = self.invoke(0, "config", "--worker", "--approval", "keep")
         self.assertNotIn("reviewer", out)
 
+    def test_several_reviewers_are_compared_without_one_the_host_offers(self):
+        self.invoke(0, "setup", "p", "--apply")
+        self.state = json.loads(self.file.read_bytes())
+        self.state["projects"]["p"]["config"]["reviewers"] = [{"harness": "codex"}] * 2
+        self.save()
+        missing = "  note: reviewer: claude-code does not offer opus at none"
+        out, _ = self.invoke(0, "config", "--reviewer", "--effort", "none")
+        differs = "  p does not match yet. Run: orchalyst setup p"
+        self.assertEqual(out.splitlines()[-3:], ["  saved", differs, missing])
+        self.invoke(0, "setup", "p", "--apply")
+        out, _ = self.invoke(0, "config", "--worker", "--effort", "high")
+        self.assertEqual(out.splitlines()[-3:], ["  saved", differs, missing])
+        # A model that setup does need still keeps the project from being compared.
+        out, _ = self.invoke(0, "config", "--worker", "--model", "gpt-9.9-astra")
+        self.assertEqual(
+            out.splitlines()[-1],
+            "  p not checked: worker: codex does not offer gpt-9.9-astra at high",
+        )
+
     def test_a_reset_can_leave_a_project_on_bypass_too(self):
         self.invoke(0, "setup", "p", "--reviewer", "--approval", "bypass", "--apply")
         out, _ = self.invoke(0, "config", "--project", "p", "--reviewer", "--reset")

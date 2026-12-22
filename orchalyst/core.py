@@ -1018,22 +1018,23 @@ MANAGED = (*FIRST_MANAGED, "reviewers")
 
 def proposed(p, models, mode, s: Settings) -> dict:
     goals = targets(models, s)
-    missing = [unavailable(s, role) for role in ALL_ROLES if role not in goals]
+    # Which of several reviewers to manage is the user's choice, so they are left alone.
+    roles = ROLES if len(p["config"].get("reviewers") or []) > 1 else ALL_ROLES
+    missing = [unavailable(s, role) for role in roles if role not in goals]
     if missing:
         raise Issue(
             "; ".join(missing)
             + ". Choose another model or effort, or review the catalog."
         )
     c = copy.deepcopy(p["config"])
-    for role, goal in goals.items():
+    for role in roles:
+        goal = goals[role]
         agent, model, effort = selection(goal)
         if role == "orchestrator":
             agent, model, effort = match_alias(models, s, selection(goal), saved(c, role)[:2])
         key = "agent"
         if role != "reviewer":
             spec = c.setdefault(role, {})
-        elif len(c.get("reviewers") or []) > 1:
-            continue  # Which of them to manage is the user's choice.
         else:
             key = "harness"
             c["reviewers"] = c.get("reviewers") or [{}]

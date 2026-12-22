@@ -156,6 +156,12 @@ def check_layer(layer, where):
             raise Issue(f"{where}.prefer must be empty in only mode.")
 
 
+def known_version(record: dict) -> bool:
+    """Whether a file has version 1. Python takes true and 1.0 for 1, so the type counts too."""
+    version = record.get("version")
+    return type(version) is int and version == 1
+
+
 def load(root: Path) -> dict:
     """Read config.json. A missing file gives the empty config, a damaged one raises Issue."""
     file = root / CONFIG
@@ -163,7 +169,7 @@ def load(root: Path) -> dict:
     if record is None:
         record = {"version": 1}
     try:
-        if record.get("version") != 1:
+        if not known_version(record):
             raise Issue("version must be 1.")
         only_keys(record, ("version", "defaults", "projects"), "The file")
         config = {"version": 1, "defaults": {}, "projects": {}, **record}
@@ -345,7 +351,7 @@ def valid_applied(record: Any, pid: str) -> bool:
         exact = [role["model"] for role in targets.values()] + [model for _, model, _ in routes]
         sources = resolve({"defaults": {}, "projects": {}}).sources  # One for each value.
         return (
-            record["version"] == 1
+            known_version(record)
             and record["project"] == pid
             and re.fullmatch("[a-f0-9]{64}", record["rootHash"]) is not None
             and re.fullmatch(r"\d+(\.\d+)*", record["policy"]) is not None
@@ -353,7 +359,8 @@ def valid_applied(record: Any, pid: str) -> bool:
             and "mode" in held
             and held["sources"].keys() == sources.keys()
             and all(value in ("project", "defaults", "built-in") for value in held["sources"].values())
-            and targets.keys() == set(ALL_ROLES)  # Setup stops when one is missing.
+            # Setup stops when one is missing, but needs none for a list of several reviewers.
+            and targets.keys() | {"reviewer"} == set(ALL_ROLES)
             and all(len(role) == len(FIELDS) for role in roles)
             and all(map(pinned, exact))
             and choices.keys() == FAMILIES.keys()
