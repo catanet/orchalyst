@@ -101,15 +101,10 @@ class Fixture:
         return [self.live]
 
     def get(self, *args):
-        return {
-            "body": {
-                "properties": {
-                    "config": {
-                        "properties": {k: {} for k in set(self.p["config"]) | set(op.MANAGED)}
-                    }
-                }
-            }
-        }
+        # The daemon adds the sections to every config that holds a setting.
+        sections = {"agentConfig", "attribution", "containerReap", "trackerIntake"}
+        known = {"defaultBranch", *sections, *self.p["config"], *op.MANAGED}
+        return {"body": {"properties": {"config": {"properties": {k: {} for k in known}}}}}
 
     def call(self, action, **kw):
         if action == "session.get":

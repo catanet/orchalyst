@@ -1017,7 +1017,7 @@ class AppliedRecordTests(Case):
         with patch.object(settings, "save_applied") as save:
             self.assertEqual(core.setup(self.args), 0)
         save.assert_not_called()
-        for held in (None, {key: value for key, value in first.items() if key != "profile"}):
+        for held in (None, {**first, "profile": "inherit"}):
             settings.save_applied(core.ROOT, "p", held)
             self.args.apply, self.args.preview_id = False, None
             core.setup(self.args)
@@ -1245,7 +1245,8 @@ class EmptyProjectTests(unittest.TestCase):
         self.addCleanup(stack.close)
         self.file = stack.enter_context(temp_env()) / "fake-ao.json"
         self.output = stack.enter_context(redirect_stdout(io.StringIO()))
-        fields = {k: {} for k in (*self.SECTIONS, *core.MANAGED, "autoInjectCI", "defaultBranch")}
+        schema = Fixture().get()
+        schema["body"]["properties"]["baseRevision"] = {}
         models = {agent: [] for agent in core.AGENTS.values()}
         for model in {m["id"]: m for m in catalog().values()}.values():
             models[model["agent"]].append(model)
@@ -1253,7 +1254,7 @@ class EmptyProjectTests(unittest.TestCase):
             "projects": {"p": {"id": "p", "path": "/p", "config": {}, "configRevision": "0"}},
             "sessions": [],
             "models": models,
-            "schema": {"body": {"properties": {"config": {"properties": fields}, "baseRevision": {}}}},
+            "schema": schema,
         })
 
     def save(self, state):
