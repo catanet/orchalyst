@@ -20,6 +20,7 @@ ONLY_OPUS = {"mode": "only", "worker": {"agent": "claude-code", "model": "opus"}
 ASTRA = "--agent codex --model gpt-6.3-astra --effort max"
 OPUS = "--agent claude-code --model claude-opus-5-5 --effort max"
 SOL = "--agent codex --model gpt-6.2-sol --effort max"
+NOVA = {"agent": "codex", "model": "gpt-7-nova"}  # which the host does not offer
 SOL_ONCE: dict[str, Any] = {
     "id": "e1",
     "project": "p",
@@ -198,6 +199,16 @@ class JudgeTests(unittest.TestCase):
         )
         self.use(applied())
         self.allow('ao spawn --name "$NAME" ' + OPUS)
+
+    def test_a_review_without_a_reviewer_setting_is_like_other_work(self):
+        self.use(applied(reviewer=NOVA))
+        self.assertNotIn("reviewer", self.record["targets"])
+        self.allow("ao spawn --name 'Review: PR 5'", "ao spawn --name 'Review: PR 5' " + OPUS)
+        self.refuse("ao spawn --name 'Review: PR 5' " + SOL, "/ max. Use one of these, by task:")
+        self.use(applied(mode="only", reviewer=NOVA))
+        self.allow("ao spawn --name 'Review: PR 5'")
+        for name in ("'Review: PR 5'", "'PR 5'"):
+            self.refuse(f"ao spawn --name {name} {OPUS}", f"/ claude-opus-5-5 / max. Use {ASTRA}.")
 
     def test_a_project_that_inherits_allows_only_its_saved_default(self):
         sol = {"model": "gpt-6.2-sol", "effort": "medium"}
@@ -403,17 +414,24 @@ class JudgeTests(unittest.TestCase):
     def test_the_built_in_reviewer_is_refused(self):
         reason = (
             "Orchestrator's built-in reviewer posts on the PR under the user's account. Start a "
-            "private review worker instead: a worker whose name starts with 'Review:', with the "
-            "project's reviewer setting. "
+            "private review worker instead: a worker whose name starts with 'Review:'"
         )
+        use = ", with the project's reviewer setting. Use "
         auto, bypass = {"approval": "auto"}, {"approval": "bypass-permissions"}
-        default = "This project uses only its saved default. Start a worker without --agent, "
+        default = (
+            ". This project uses only its saved default. Start a worker without --agent, --model, "
+            "--effort and --permission."
+        )
+        tiers = self.judge(the_start("ao spawn " + SOL)).reason.split(" / max")[1]
         for record, saved, options in (
-            (applied(), {}, f"Use {OPUS}."),
-            (applied(mode="only"), {}, f"Use {OPUS}."),
-            (applied(reviewer={"effort": "low"}), {}, f"Use {OPUS.replace('max', 'low')}."),
-            (applied(worker=auto), bypass, f"Use {OPUS.replace('--e', '--permission auto --e')}."),
-            (applied("inherit"), {}, default + "--model, --effort and --permission."),
+            (applied(), {}, f"{use}{OPUS}."),
+            (applied(mode="only"), {}, f"{use}{OPUS}."),
+            (applied(reviewer={"effort": "low"}), {}, f"{use}{OPUS.replace('max', 'low')}."),
+            (applied(worker=auto), bypass, f"{use}{OPUS.replace('--e', '--permission auto --e')}."),
+            (applied("inherit"), {}, default),
+            (applied(reviewer=NOVA), {}, tiers),
+            (applied(mode="only", reviewer=NOVA), {}, f". Use {ASTRA}."),
+            (applied("inherit", reviewer=NOVA), {}, default),
         ):
             # Not even an exception for what the reviewer would run covers it.
             self.use(record, exceptions=[SOL_ONCE], worker=saved)
@@ -687,6 +705,7 @@ class JudgeTests(unittest.TestCase):
             for settings in ({}, {"prefer": "opus"}, {"mode": "only"})
             for approvals in ({}, {"worker": {"approval": "auto"}})
         ]
+        records += [applied(reviewer=NOVA), applied(mode="only", reviewer=NOVA)]
         changes = (
             {},
             {"model": "gpt-6.2-sol", "approval": ""},
