@@ -205,8 +205,9 @@ def settings_lines(page, plain):
 def model_page():
     page = Page("Model routing")
     s = settings.resolve(settings.load(core.ROOT))
-    models, notes = core.Host().catalog()
-    host_warnings(page, notes)
+    models, missing = core.Host().catalog()
+    warnings, unused = core.gaps(models, missing, core.usable(s, "adaptive"))
+    host_warnings(page, warnings)
     page.line("SETTINGS FOR ALL PROJECTS", "accent")
     plain = settings.as_dict(s)
     current = core.targets(models, s)
@@ -225,6 +226,8 @@ def model_page():
             page.line(f"{mid}   {' / '.join(levels)}")
         if not options:
             page.line("No verified model available. Ask before delegating.", "warn")
+    for note in unused:
+        page.line(note, "muted")
     page.line(
         "A project's own settings and restrictions come first. Specialists require an explicit request.",
         "muted",

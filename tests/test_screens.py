@@ -393,20 +393,20 @@ class DetailTests(unittest.TestCase):
 class ModelPageTests(unittest.TestCase):
     """What runs where no project has its own settings."""
 
-    def lines(self, *changes, missing=()):
+    def lines(self, *changes, missing=(), notes=()):
         config = EMPTY
         for pid, change in changes:
             config = settings.edit(config, pid, change)
         models = {key: model for key, model in catalog().items() if model["id"] not in missing}
         host = Fixture()
-        with temp_env(), patch.object(host, "catalog", return_value=(models, [])), patch.object(
+        with temp_env(), patch.object(host, "catalog", return_value=(models, notes)), patch.object(
             core, "Host", return_value=host
         ):
             settings.save(core.ROOT, config, EMPTY)
             return screens.model_page().lines
 
     def tiers(self, lines):
-        start = next(i for i, line in enumerate(lines[1:], 1) if line[1] == "accent")
+        start = [i for i, (_, style) in enumerate(lines) if style == "accent"][1]
         return [text for text, _ in lines[start:-1]]
 
     def test_built_in_settings_name_the_exact_models(self):
@@ -442,6 +442,18 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn(("worker: codex does not offer astra at max.", "warn"), lines)
         self.assertEqual(self.tiers(lines), [
             "EVERY TASK", "No verified model available. Ask before delegating.",
+        ])
+
+    def test_an_agent_without_a_catalog_is_a_warning_only_if_the_settings_use_it(self):
+        codex = {model["id"] for model in catalog().values() if model["agent"] == "codex"}
+        notes = ("codex: not signed in (exit 1)", "Unverified families: astra, sol, terra")
+        lines = self.lines(missing=codex, notes=notes)
+        self.assertEqual(lines[:2], [(note, "warn") for note in notes])
+        lines = self.lines((None, Edit(only="opus")), missing=codex, notes=notes)
+        self.assertEqual([text for text, style in lines if style == "warn"], [])
+        self.assertEqual(lines[-3:-1], [
+            ("codex: not signed in (exit 1). The settings do not use it.", "muted"),
+            ("Unverified families that the settings do not use: astra, sol, terra", "muted"),
         ])
 
 
