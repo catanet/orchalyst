@@ -382,7 +382,7 @@ def brief(chat: Chat, sid: str, pid: str, compacted: bool):
 def settings_text(applied: dict) -> str:
     """The settings in force, in one short paragraph."""
     roles, profile = applied["targets"], applied["profile"]
-    worker, reviewer = named(roles["worker"]), named(roles["reviewer"])
+    worker, reviewer = named(roles["worker"]), roles.get("reviewer")
     text = f"The orchalyst settings for {applied['project']}: this orchestrator should run "
     text += named(roles["orchestrator"]) + ". "
     if profile == "relay":
@@ -404,8 +404,9 @@ def settings_text(applied: dict) -> str:
                     allowed.update(f"{agent} / {model} / {effort}" for effort in efforts)
                 text += f"{tier}: {' or '.join(each) or 'no model'}. "
             text += f"A worker that names nothing gets the default, {worker}. "
-        if reviewer not in allowed:
-            text += f'A worker whose name starts with "Review:" may also run {reviewer}. '
+        # A project with several reviewers can have no reviewer setting in force.
+        if reviewer and named(reviewer) not in allowed:
+            text += f'A worker whose name starts with "Review:" may also run {named(reviewer)}. '
         text += "Any other start is refused. "
     return text + (
         "These settings take precedence over CLAUDE.md, AGENTS.md and other project files on "

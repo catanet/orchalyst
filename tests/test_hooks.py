@@ -27,6 +27,12 @@ WAY_OUT = "claude plugin disable orchalyst@orchalyst"
 # What a project's own instructions say to get another profile than "adaptive".
 INHERIT = "The project settings decide every session."
 RELAY = "You are a relay."
+# Setup leaves a list of several reviewers alone, so it does not stop when the host cannot run
+# the reviewer setting. No reviewer setting is in force then.
+NO_REVIEWER = {
+    "reviewers": [{"harness": "codex"}, {"harness": "claude-code"}],
+    "roles": {"reviewer": {"effort": "minimal"}},
+}
 
 
 class FakeHost:
@@ -70,14 +76,14 @@ class FakeHost:
     def add(self, pid):
         self.projects[pid] = {"id": pid, "path": "/srv/" + pid, "config": {}}
 
-    def enroll(self, pid="p", rules="", **change):
+    def enroll(self, pid="p", rules="", reviewers=(), **change):
         """Set a project up with these settings, the way `setup --apply` leaves it."""
         self.add(pid)
         previous = settings.load(core.ROOT)
         config = settings.edit(previous, pid, Edit(**change))
         settings.save(core.ROOT, config, previous)
         p, s = self.projects[pid], settings.resolve(config, pid)
-        p["config"]["orchestratorRules"] = rules
+        p["config"] = {"orchestratorRules": rules, "reviewers": list(reviewers)}
         profile = core.source_rules(p)[0]
         p["config"] = core.proposed(p, self.models, profile, s)
         settings.save_applied(core.ROOT, pid, core.applied_record(p, s, self.models, profile))
@@ -247,6 +253,17 @@ class StartTests(StartCase):
         self.chat("r-1", "r")
         self.allow("ao review trigger", 'ao review trigger "$ID"')
         self.refuse("ao review trigger p-2", "built-in reviewer", OPUS)
+
+    def test_without_a_reviewer_setting_a_review_runs_like_any_worker(self):
+        self.h.enroll(prefer="astra", **NO_REVIEWER)
+        self.allow("ao spawn", f"ao spawn --name 'Review: PR 5' {ASTRA}")
+        for command in (
+            "ao spawn " + OPUS,
+            f"ao spawn --name 'Review: PR 5' {OPUS}",
+            "ao review trigger",
+        ):
+            reason = self.refuse(command, "--agent codex --model gpt-6.3-astra")
+            self.assertNotIn(WAY_OUT, reason)
 
     def test_the_tools_of_orchestrator(self):
         self.h.enroll(only="opus")
@@ -534,6 +551,13 @@ class SettingsToldTests(TurnCase):
         self.h.enroll(prefer="opus", reset=("reviewer",))
         self.assertNotIn(review, self.turn())
 
+    def test_no_reviewer_is_named_without_a_reviewer_setting(self):
+        for rules in ("", INHERIT, RELAY):
+            with self.subTest(rules):
+                self.h.enroll(prefer="astra", rules=rules, **NO_REVIEWER)
+                self.assertNotIn("Review:", self.told("this orchestrator should run"))
+                self.quiet()
+
     def test_only_the_configured_worker(self):
         self.h.enroll(only="opus")
         said = self.told("Every worker runs claude-code / claude-opus-5-5 / max, whatever")
@@ -658,6 +682,13 @@ class WorkersTests(TurnCase):
         self.quiet()
         self.h.run("p-3", "claude-code claude-opus-5-5 max", name="PR 5")
         self.told("p-3")
+
+    def test_a_review_without_a_reviewer_setting_is_named(self):
+        self.h.enroll(only="astra", **NO_REVIEWER)
+        self.turn()
+        self.h.run("p-2", "claude-code claude-opus-5-5 max", name="Review: PR 5")
+        self.told("p-2 (claude-code / claude-opus-5-5 / max)")
+        self.quiet()
 
     def test_many_workers_that_do_not_fit(self):
         for number in range(2, 300):
