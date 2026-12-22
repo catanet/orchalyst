@@ -30,6 +30,8 @@ END = "<!-- orchalyst:end -->"
 LEGACY_START = "<!-- orch-policy:begin -->"
 LEGACY_END = "<!-- orch-policy:end -->"
 ROLES = ("orchestrator", "worker")
+BYPASS = "bypass-permissions"
+SEVERAL_REVIEWERS = "More than one reviewer. Setup leaves that list alone. Keep one to manage it."
 
 
 class ChatBusy(Issue):
@@ -582,9 +584,10 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
     if mode == "inherit":
         notes.append("Project restricts model overrides. Inherit role defaults on spawn.")
     expected = targets(models, s)
+    unchosen = []  # Roles that setup would turn to Bypass although nobody asked for it.
     for role in ALL_ROLES:
         if role == "reviewer" and len(c.get("reviewers") or []) > 1:
-            issues.append("More than one reviewer. Setup leaves that list alone. Keep one to manage it.")
+            issues.append(SEVERAL_REVIEWERS)
             continue
         if role not in expected:
             differences.append(unavailable(s, role) + ". Review the catalog or the settings.")
@@ -597,6 +600,10 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
         mine, theirs = expected[role].approval, approval(c, role)
         if mine not in ("keep", theirs):
             differences.append(f"{role} approval: {theirs or 'unset'} -> {mine}. Review setup.")
+            if mine == BYPASS and s.sources[role + ".approval"] == "built-in":
+                unchosen.append(role)
+    if unchosen and not h.external:
+        notes.append(bypass_note(pid, s, unchosen, preview=True))
     old = c.get("orchestratorRules", "")
     if LEGACY_START in old:
         issues.append("Previous policy detected. Install orchalyst here and preview setup.")
@@ -1010,21 +1017,28 @@ def override_lines(previous, config, pid):
     return ["override " + line for line in lines]
 
 
-def bypass_note(pid, s, old, new):
-    """Say what a change to Bypass means, whether it is the built-in default, and how to change it."""
-    bypass = "bypass-permissions"
-    # The worker comes first, as in the command the README gives.
-    order = ("worker", "orchestrator", "reviewer")
-    roles = [role for role in order if approval(new, role) == bypass != approval(old, role)]
+def bypass_note(pid, s, roles, preview):
+    """Say what a change to Bypass means for these roles, where it comes from and what to do."""
     if not roles:
         return ""
-    built_in = any(s.sources[role + ".approval"] == "built-in" for role in roles)
+    built_in = s and any(s.sources[role + ".approval"] == "built-in" for role in roles)
+    # `keep` helps only before settings are applied. A restore does not use them.
+    keep = s and preview
+    # A project's own value beats the defaults, so only naming the project always works.
+    # The worker comes first, as in the command the README gives.
+    command = f"orchalyst config --project {pid}" + "".join(
+        f" --{role} --approval {'keep' if keep else 'default'}"
+        for role in ("worker", "orchestrator", "reviewer")
+        if role in roles
+    )
     return (
         "Bypass permissions lets agents act without asking you. "
         + ("It is orchalyst's built-in default. " if built_in else "")
-        # A project's own value beats the defaults, so only naming the project always works.
-        + f"To change it: orchalyst config --project {pid}"
-        + "".join(f" --{role} --approval default" for role in roles)
+        + (
+            f"To leave approvals as they are: {command}"
+            if keep
+            else f"To change it: {command}, then run setup again."
+        )
     )
 
 
@@ -1719,10 +1733,15 @@ def run_setup(args):
             print_line("  " + line)
     for line in changes(old, new):
         print_line("  " + line)
-    note = "Restore never changes config.json, so check can flag this project against your settings."
-    if s:
-        note = bypass_note(pid, s, old, new)
-    if note:
+    loosened = [role for role in ALL_ROLES if approval(new, role) == BYPASS != approval(old, role)]
+    notes = [bypass_note(pid, s, loosened, preview=not args.apply)]
+    if s and len(old.get("reviewers") or []) > 1:
+        notes.append(SEVERAL_REVIEWERS)
+    if not s:
+        notes.append(
+            "Restore never changes config.json, so check can flag this project against your settings."
+        )
+    for note in filter(None, notes):
         print_line("  note:", note)
     deferred = False
     if target:

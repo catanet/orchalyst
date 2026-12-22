@@ -13,7 +13,10 @@ from unittest.mock import patch
 from tests.helpers import ssh_host, temp_env
 from orchalyst import core as op
 from orchalyst import settings
-from orchalyst.settings import BUILT_IN, Edit, Role
+from orchalyst.settings import Edit, Role
+
+# The built-in settings as the engine gets them, with the source of each value.
+BUILT_IN = settings.resolve({"version": 1, "defaults": {}, "projects": {}})
 
 
 def catalog():
@@ -573,6 +576,32 @@ class CheckTests(unittest.TestCase):
             s=configured(worker={"approval": "keep"}, reviewer={"approval": "auto"}),
         )
 
+    def test_a_bypass_nobody_chose_is_explained_with_the_command_that_leaves_approvals_alone(self):
+        def notes(s):
+            return [note for note in self.report(s)["notes"] if "Bypass" in note]
+
+        def chosen(*roles):
+            layer = {role: {"approval": "bypass-permissions"} for role in roles}
+            return settings.resolve({"version": 1, "defaults": layer, "projects": {}}, "p")
+
+        self.assertEqual(notes(BUILT_IN), [])
+        # A project that 1.0 set up can have modes of its own.
+        for role in ("worker", "orchestrator"):
+            self.config[role]["agentConfig"]["permissions"] = "accept-edits"
+        self.assertFlagged(
+            "orchestrator approval: accept-edits -> bypass-permissions. Review setup.",
+            "worker approval: accept-edits -> bypass-permissions. Review setup.",
+        )
+        start = (
+            "Bypass permissions lets agents act without asking you. It is orchalyst's built-in default. "
+            "To leave approvals as they are: orchalyst config --project p"
+        )
+        self.assertEqual(
+            notes(BUILT_IN), [start + " --worker --approval keep --orchestrator --approval keep"]
+        )
+        self.assertEqual(notes(chosen("worker")), [start + " --orchestrator --approval keep"])
+        self.assertEqual(notes(chosen("worker", "orchestrator")), [])
+
     def test_the_reviewer_entry_is_compared(self):
         self.config["reviewers"] = [{"harness": "codex"}]
         self.assertFlagged("reviewer: codex/unset/unset -> claude-code/claude-opus-5-5/max")
@@ -648,6 +677,9 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(remote["issues"], [])
         for difference in local["issues"]:
             self.assertIn(difference, remote["notes"])
+        # A command here would change this host's settings, not that one's.
+        self.assertIn("orchalyst config", str(local["notes"]))
+        self.assertNotIn("orchalyst config", str(remote["notes"]))
         # What does not depend on the settings is still a flag.
         self.h.p["config"].update(agentRules="", autoReview=True, reviewers=[{}, {}])
         remote = op.inspect_project(self.h, self.h.project("p"), self.m, [self.h.live], BUILT_IN)

@@ -36,11 +36,11 @@ class Case(unittest.TestCase):
     def backup(self):
         return next(core.ROOT.glob("backups/*.json"))
 
-    def restore(self, source=None, align=True):
+    def restore(self, source=None, align=True, apply=True):
         return core.setup(
             argparse.Namespace(
                 project="p", action="restore", backup=str(source or self.backup()),
-                apply=True, align_idle=align,
+                apply=apply, align_idle=align,
             )
         )
 
@@ -694,29 +694,54 @@ class SettingsTests(Case):
         self.assert_original()
         self.assertEqual(written(core.ROOT), ["config.json"])
 
-    def test_a_change_to_bypass_is_explained_with_the_command_that_changes_it(self):
+    def test_a_preview_explains_bypass_with_the_command_that_leaves_approvals_alone(self):
         def notes():
             return [line for line in self.preview() if "without asking" in line]
 
         meaning = "note: Bypass permissions lets agents act without asking you. "
         # A project's own setting beats the one for every project, so only naming it always works.
-        command = "To change it: orchalyst config --project p"
+        command = "To leave approvals as they are: orchalyst config --project p"
         both = (
             meaning + "It is orchalyst's built-in default. " + command
-            + " --worker --approval default --orchestrator --approval default"
+            + " --worker --approval keep --orchestrator --approval keep"
         )
         self.assertEqual(notes(), [both])
         # The coordinator still gets it from the built-in default.
         self.configure(Edit(roles={"worker": {"approval": "bypass-permissions"}}))
         self.assertEqual(notes(), [both])
         self.configure(Edit(roles={"orchestrator": {"approval": "default"}}))
-        self.assertEqual(notes(), [meaning + command + " --worker --approval default"])
-        self.configure(Edit(roles={"worker": {"approval": "default"}}))
+        self.assertEqual(notes(), [meaning + command + " --worker --approval keep"])
+        self.configure(Edit(roles={"worker": {"approval": "keep"}}))
         self.assertEqual(notes(), [])
         self.configure(Edit(roles={"reviewer": {"approval": "bypass-permissions"}}), "p")
-        self.assertEqual(notes(), [meaning + command + " --reviewer --approval default"])
+        self.assertEqual(notes(), [meaning + command + " --reviewer --approval keep"])
         self.h.p["config"]["reviewers"][0]["agentConfig"] = {"permissions": "bypass-permissions"}
         self.assertEqual(notes(), [])
+
+    def test_an_apply_that_turns_on_bypass_says_how_to_change_it(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertIn(
+            "  note: Bypass permissions lets agents act without asking you. "
+            "It is orchalyst's built-in default. To change it: orchalyst config --project p "
+            "--worker --approval default --orchestrator --approval default, then run setup again.\n",
+            self.output.getvalue(),
+        )
+
+    def test_setup_says_that_it_leaves_several_reviewers_alone(self):
+        entries = [{"harness": "codex"}, {"harness": "claude-code"}]
+        self.h.p["config"]["reviewers"] = copy.deepcopy(entries)
+        note = "note: More than one reviewer. Setup leaves that list alone. Keep one to manage it."
+        self.args.change = Edit(roles={"reviewer": {"effort": "high"}})
+        for step in ("the first apply", "an apply without changes"):
+            with self.subTest(step):
+                self.assertIn(note, self.preview())
+                self.output.truncate(self.output.seek(0))
+                self.assertEqual(core.setup(self.args), 0)
+                self.assertIn(f"  {note}\n", self.output.getvalue())
+                self.assertEqual(self.h.p["config"]["reviewers"], entries)
+        self.output.truncate(self.output.seek(0))
+        self.assertEqual(self.restore(), 0)
+        self.assertNotIn("More than one reviewer", self.output.getvalue())
 
 
 class OverrideTests(Case):
@@ -1201,6 +1226,25 @@ class BackupTests(Case):
         self.assert_original()
         self.assertEqual((core.ROOT / "config.json").read_bytes(), config)
         self.assertIn("note: Restore never changes config.json", self.output.getvalue())
+
+    def test_a_restore_that_brings_back_bypass_explains_it(self):
+        self.h.p["config"]["worker"]["agentConfig"] = {"permissions": "bypass-permissions"}
+        self.configure(Edit(roles={role: {"approval": "default"} for role in core.ROLES}))
+        self.assertEqual(core.setup(self.args), 0)
+        # The mode comes from the backup, and the settings have no say in a restore.
+        note = (
+            "  note: Bypass permissions lets agents act without asking you. To change it: "
+            "orchalyst config --project p --worker --approval default, then run setup again.\n"
+        )
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                self.output.truncate(self.output.seek(0))
+                self.assertEqual(self.restore(apply=apply), 0)
+                self.assertIn(note, self.output.getvalue())
+                self.assertIn("note: Restore never changes config.json", self.output.getvalue())
+        self.output.truncate(self.output.seek(0))
+        self.assertEqual(self.restore(), 0)
+        self.assertNotIn("Bypass", self.output.getvalue())
 
     def test_a_changed_reviewer_stops_a_restore_that_covers_it(self):
         self.assertEqual(core.setup(self.args), 0)
