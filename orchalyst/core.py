@@ -739,7 +739,7 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
     return {
         "project": pid,
         "profile": mode,
-        "settings": settings.as_dict(s),
+        **({} if h.external else {"settings": settings.as_dict(s)}),
         "issues": issues,
         "notes": notes,
         "sessions": [
