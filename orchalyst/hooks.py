@@ -349,13 +349,17 @@ def brief(chat: Chat, sid: str, pid: str, compacted: bool):
     if compacted or chat.notes["settings"] != state:
         chat.said.append(settings_text(applied))
         chat.notes["settings"] = state
-    # An exception that was used explains the session it started.
-    used = [{**e, "used": False, "expires": math.inf} for e in exceptions("used")]
+    used, told = exceptions("used"), chat.notes["told"]
 
     def runs(session):
         """Judge what a session runs, as a switch that changes nothing."""
         item = Start("switch", session=session["id"])
-        return judge(item, applied, defaults(p), session, used)
+        # A used exception explains one session, the one it started. Any other is a misfit.
+        left = [{**e, "used": f"explained {e['id']}" in told, "expires": math.inf} for e in used]
+        verdict = judge(item, applied, defaults(p), session, left)
+        if verdict.exception:
+            told.append(f"explained {verdict.exception}")
+        return verdict
 
     # An agent that exited keeps its session. It is told about once someone resumes it.
     running = [s for s in sessions if s["role"] == "worker" and s.get("status") != "exited"]

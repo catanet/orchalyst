@@ -630,9 +630,32 @@ class WorkersTests(TurnCase):
         self.permit(ASTRA)
         self.assertEqual(self.start("ao spawn " + ASTRA), "")
         self.h.run("p-2", "codex gpt-6.3-astra max")
-        self.assertNotIn("p-2", self.told("was used"))
+        # The next turn can come long after the hour in which the start was allowed.
+        with patch.object(time, "time", return_value=time.time() + 7200):
+            self.assertNotIn("p-2", self.told("was used"))
         self.quiet()
         self.assertEqual(list(core.ROOT.glob("used-*")), [])
+        self.quiet()
+
+    def test_an_exception_explains_one_worker(self):
+        """More can run than it allowed, such as when a script file started them."""
+        for _ in range(2):
+            self.permit(ASTRA)
+            self.assertEqual(self.start("ao spawn " + ASTRA), "")
+        for sid in ("p-2", "p-3", "p-4"):
+            self.h.run(sid, "codex gpt-6.3-astra max")
+        self.told("settings: p-4 (codex / gpt-6.3-astra / max). They")
+        # What was used stays on file for one more turn, but it has explained its worker.
+        self.assertEqual(len(list(core.ROOT.glob("used-*"))), 2)
+        self.h.run("p-5", "codex gpt-6.3-astra max")
+        self.told("settings: p-5 (codex / gpt-6.3-astra / max). They")
+        self.quiet()
+
+    def test_a_worker_that_is_still_starting_keeps_its_exception(self):
+        self.permit(ASTRA)
+        self.assertEqual(self.start("ao spawn " + ASTRA), "")
+        self.told("was used")
+        self.h.run("p-2", "codex gpt-6.3-astra max")
         self.quiet()
 
 
@@ -848,6 +871,18 @@ class AskTests(TurnCase):
                 self.assertNotIn("ask the user", self.told("was used"))
                 self.quiet()
                 self.quiet()
+
+    def test_an_exception_for_a_worker_does_not_explain_the_chat(self):
+        self.h.enroll()
+        self.turn()
+        fable = "--agent claude-code --model claude-fable-5 --effort max"
+        self.permit(fable)
+        self.assertEqual(self.start("ao spawn " + fable), "")
+        self.h.run("p-2", "claude-code claude-fable-5 max")
+        self.h.run("p-1", "claude-code claude-fable-5 max", "orchestrator")
+        said = self.told("was used", "This chat (p-1) runs claude-code / claude-fable-5 / max")
+        self.assertNotIn("p-2", said)
+        self.quiet()
 
     def test_later_is_quiet_in_this_session(self):
         self.h.enroll()
