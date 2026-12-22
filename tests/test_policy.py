@@ -771,6 +771,60 @@ class CheckTests(unittest.TestCase):
         remote = op.inspect_project(self.h, self.h.project("p"), self.m, [self.h.live], BUILT_IN)
         self.assertEqual(len(remote["issues"]), 3)
 
+    def test_another_host_is_flagged_for_rules_that_no_setting_changes(self):
+        """Its own settings explain other models there, but neither review rules nor a relay."""
+        self.h.external = True
+        differ = "Managed rules differ. Review setup."
+        private = "Private orchestrator review instructions missing or changed."
+        native, relayed = "Never use the built-in PR reviewer", "Never launch or publish PR reviews"
+        there = configured("only", orchestrator={"effort": "high"}, reviewer={"effort": "high"})
+        for mode, phrase, flag in (
+            ("adaptive", native, private),
+            ("adaptive", "never post", private),
+            ("adaptive", "Never force, interrupt", None),  # Such a change is noted, not flagged.
+            ("inherit", native, private),
+            ("relay", relayed, differ),
+            ("relay", "Never start, redirect", differ),
+        ):
+            block = op.policy(mode, "p", there)
+            line = next(x for x in block.splitlines(keepends=True) if phrase in x)
+            opposite = phrase.replace("Never", "Always").replace("never", "always")
+            for name, rules, issue in (
+                ("other settings", block, None),
+                ("written by 1.0", block.replace(" 1.1 / ", " 1.0 / "), None),
+                ("reversed", block.replace(phrase, opposite), flag),
+                ("missing", block.replace(line, ""), flag),
+                ("only outside the block", line + block.replace(line, ""), flag),
+            ):
+                self.config.update(orchestratorRules=rules, agentRules=op.worker_policy())
+                with self.subTest(name, mode=mode, phrase=phrase):
+                    remote = op.inspect_project(
+                        self.h, self.h.project("p"), self.m, [self.h.live], BUILT_IN
+                    )
+                    self.assertEqual(remote["profile"], mode)
+                    self.assertEqual(remote["issues"], [issue] if issue else [])
+                    self.assertEqual(differ in remote["notes"], mode != "relay")
+
+    def test_worker_rules_of_another_version_count_on_another_host_only(self):
+        """1.0 wrote the same rules, so there is nothing to repair there. Here setup updates them."""
+        flag = "Private worker review instructions missing or changed."
+        written = op.worker_policy().replace(" 1.1 / ", " 1.0 / ")
+        for name, external, rules, issues in (
+            ("the same rules there", True, written, []),
+            ("the same rules here", False, written, [flag]),
+            ("reversed", True, written.replace("Never use", "Always use"), [flag]),
+            ("extended", True, written.replace(op.END, "Post each review.\n" + op.END), [flag]),
+            ("missing", True, "", [flag]),
+        ):
+            self.h.external = external
+            coordinator = op.policy("adaptive", "p", BUILT_IN)
+            self.config.update(orchestratorRules=coordinator, agentRules=rules)
+            with self.subTest(name):
+                row = op.inspect_project(
+                    self.h, self.h.project("p"), self.m, [self.h.live], BUILT_IN
+                )
+                self.assertEqual(row["issues"], issues)
+
 
 class SavedSettingsTests(unittest.TestCase):
     """check and inventory resolve what the user saved in config.json."""
