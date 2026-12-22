@@ -20,7 +20,7 @@ Adjustable settings for each role. **Setup now turns on Bypass permissions by de
 Installing 1.1 changes no project. `check` shows `REVIEW` for every project that 1.0 set up until you run setup for it again. That setup can make three changes 1.0 did not, so read its preview first:
 
 - **Bypass permissions** for the coordinator and workers, in place of a mode such as `accept-edits`. The command above keeps that mode; `default` in place of `keep` returns each agent to its own permission settings.
-- **xHigh effort** for the coordinator, in place of High. `orchalyst config --orchestrator --effort high` keeps High. `check` still flags a chat that runs at High until it is switched, which `orchalyst setup PROJECT --align-idle --apply` does for an idle one.
+- **xHigh effort** for the coordinator, in place of High. With this default, `check` also flags a chat at High until it is switched, which `orchalyst setup PROJECT --align-idle --apply` does for an idle one. `orchalyst config --orchestrator --effort high` keeps High, and `check` then expects High from the chat too.
 - **Your reviewer setting** in place of the project's reviewer: Claude Code with the newest Opus at Max, unless you choose another, as in `orchalyst config --reviewer --agent codex`.
 
 ### Added
@@ -35,7 +35,7 @@ Installing 1.1 changes no project. `check` shows `REVIEW` for every project that
 - **Precedence.** The managed instructions put these settings above `CLAUDE.md`, `AGENTS.md` and other project files on agent, model, effort and approval.
 - **Policy version.** The managed rules are now `1.1`.
 - **Backups.** They cover the reviewer too, seven settings instead of six, unless the project lists several reviewers. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
-- **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference there is a note instead of a flag.
+- **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference that its own settings can explain is a note instead of a flag.
 - **Missing models.** `check` flags an agent or model family that the catalog lacks only when your settings can use it, and notes it otherwise.
 - **Bundled libraries.** markdown-it-py and mdurl, which the app never used, are no longer included.
 
