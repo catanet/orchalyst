@@ -150,22 +150,22 @@ def run(args_in):
     permit = sub.add_parser(
         "allow",
         help="Let one start use a model the project's settings refuse, within the hour.",
-        description="Record one exception for the Claude Code plugin, after the owner asked for "
+        description="Record one exception for the Claude Code plugin, after the user asked for "
         "this model and confirmed it. It covers agent, model and effort, never a looser approval.",
     )
     permit.add_argument("project", help="Project ID on this host.")
     permit.add_argument("--agent", required=True, help="Agent of the session to start.")
     permit.add_argument("--model", required=True, help="Its exact model ID.")
     permit.add_argument("--effort", required=True, choices=settings.EFFORTS, help="Its effort.")
-    permit.add_argument("--reason", required=True, help="Why, in a few words. The owner sees it.")
+    permit.add_argument("--reason", required=True, help="What the user said, in a few words.")
     reply = sub.add_parser(
         "answer",
-        help="Note that the owner put off the plugin's question about a project, or said no.",
+        help="Note that the user put off the plugin's question about a project, or said no.",
         description="Later is quiet in this chat until something changes. Unmanaged is for a "
         "project that was never set up: it is left alone until you run setup for it.",
     )
     reply.add_argument("project", help="Project ID on this host.")
-    reply.add_argument("answer", choices=("later", "unmanaged"), help="What the owner said.")
+    reply.add_argument("answer", choices=("later", "unmanaged"), help="What the user said.")
     hook = sub.add_parser(
         "hook", help="Answer a hook of the Claude Code plugin. Reads its input from standard input."
     )

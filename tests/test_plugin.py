@@ -57,6 +57,12 @@ class FilesTests(unittest.TestCase):
             with self.subTest(tool):
                 self.assertEqual(handlers("PreToolUse", tool), [])
 
+    def test_a_check_that_cannot_run_blocks_no_tool(self):
+        """On Windows without Git Bash it would, unless hooks.json says to go on."""
+        for tool in ("Bash", "Monitor", *TOOLS):
+            [handler] = handlers("PreToolUse", tool)
+            self.assertEqual(handler["onFailure"], "continue")
+
     def test_a_chat_that_starts_is_told_on_its_first_turn(self):
         self.assertEqual(len(handlers("SessionStart", "compact")), 1)
         for source in ("startup", "resume", "clear", "fork"):
@@ -273,7 +279,7 @@ class LauncherTests(PluginCase):
         self.assertEqual(
             self.fire("UserPromptSubmit"),
             "The orchalyst plugin checks nothing in this chat: no orchalyst command was found on "
-            "PATH or in ~/.local/bin. It needs orchalyst 1.1 or later. Let the owner know.\n",
+            "PATH or in ~/.local/bin. It needs orchalyst 1.1 or later. Let the user know.\n",
         )
         self.assertEqual(self.fire("UserPromptSubmit"), "")
         self.assertEqual(self.fire("SessionStart", "compact", source="compact"), "")
@@ -331,7 +337,7 @@ class PluginTests(PluginCase):
 
     def test_a_new_chat_is_told_the_settings_once(self):
         told = self.turn(prompt="Go on")
-        self.assertRegex(told, "^The orchalyst settings for p: this orchestrator runs claude-code")
+        self.assertRegex(told, "^The orchalyst settings for p: this orchestrator should run claude")
         self.assertNotIn("Load the", told)  # What setup just applied leaves nothing to ask.
         self.assertEqual(self.turn(prompt="Go on"), "")
         self.assertEqual(self.turn("SessionStart", "compact", source="compact"), told)

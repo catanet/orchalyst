@@ -39,4 +39,4 @@ else
     problem="no orchalyst command was found on PATH or in ~/.local/bin"
 fi
 echo "The orchalyst plugin checks nothing in this chat: $problem." \
-    "It needs orchalyst 1.1 or later. Let the owner know."
+    "It needs orchalyst 1.1 or later. Let the user know."

@@ -120,7 +120,7 @@ class HookCase(unittest.TestCase):
         """Why a command is refused. Empty if it may run."""
         return hooks.start({"tool_name": tool, "tool_input": {"command": command}})
 
-    def permit(self, options, pid="p", reason="The owner asked"):
+    def permit(self, options, pid="p", reason="The user asked"):
         """Record a one-time exception for these options."""
         code, said = self.orchalyst("allow", pid, *options.split(), "--reason", reason)
         self.assertEqual(code, 0, said)
@@ -189,7 +189,7 @@ class StartTests(StartCase):
         self.assertEqual(self.h.reads, [])
         self.h.enroll(only="opus")
         self.refuse("ao spawn " + ASTRA)
-        # The same ID now names another folder, whose owner has not set it up.
+        # The same ID now names another folder, which was not set up.
         self.h.projects["p"]["path"] = "/srv/moved"
         self.allow("ao spawn " + ASTRA)
 
@@ -431,8 +431,8 @@ class SettingsToldTests(TurnCase):
         self.h.enroll()
         self.assertEqual(
             self.turn(),
-            "The orchalyst settings for p: this orchestrator runs claude-code / claude-opus-5-5 / "
-            "xhigh. Workers are chosen by task. "
+            "The orchalyst settings for p: this orchestrator should run claude-code / "
+            "claude-opus-5-5 / xhigh. Workers are chosen by task. "
             "complex: codex gpt-6.3-astra (high, xhigh, max) or "
             "claude-code claude-opus-5-5 (high, xhigh, max). "
             "standard: codex gpt-6.2-sol (low, medium, high) or "
@@ -556,8 +556,12 @@ class WorkersTests(TurnCase):
         self.quiet()
         self.h.run("p-4", "codex gpt-6.3-astra max")
         self.h.run("p-5", "codex")
-        said = self.told("p-4 (codex / gpt-6.3-astra / max)", "p-5 (codex / unset / unset)")
-        self.assertNotIn("p-2", said)
+        # Any of them could be one that this chat started before the settings were in force.
+        self.assertEqual(
+            self.turn(),
+            "Running workers that do not match these settings: p-4 (codex / gpt-6.3-astra / max), "
+            "p-5 (codex / unset / unset). They keep running.",
+        )
         self.quiet()
         # An agent that exited runs nothing, until someone resumes it.
         self.h.run("p-6", "codex gpt-6.2-sol low", status="exited")
@@ -614,7 +618,7 @@ class ExceptionsToldTests(TurnCase):
         self.assertEqual(
             self.turn(),
             "One-time exception for p: one start of codex / gpt-6.3-astra / max was used. "
-            'Reason: "A second opinion". Tell the owner if they did not ask for it.',
+            'Reason: "A second opinion". If the user did not ask for it, report it.',
         )
         self.quiet()
 
@@ -629,7 +633,7 @@ class ExceptionsToldTests(TurnCase):
         self.permit(ASTRA)
         self.use()
         self.assertEqual(list(core.ROOT.glob("allow-*")), [])
-        # A background session of another plugin does not hide it from the owner's chat.
+        # A background session of another plugin does not hide it from the user's chat.
         self.told("was used", conversation="background")
         self.assertEqual(len(list(core.ROOT.glob("used-*"))), 1)
         self.told("was used")
@@ -655,7 +659,7 @@ class ExceptionsToldTests(TurnCase):
 
 
 class AskTests(TurnCase):
-    """When an orchestrator is told to ask the owner, and when it stays quiet."""
+    """When an orchestrator is told to ask the user, and when it stays quiet."""
 
     SKILL = "Load the orchalyst:settings skill"
 
@@ -702,18 +706,18 @@ class AskTests(TurnCase):
     def test_a_profile_that_changed_since_setup(self):
         self.h.enroll()
         self.turn()
-        self.h.projects["p"]["config"]["orchestratorRules"] += "\n" + RELAY
+        config = self.h.projects["p"]["config"]
+        config["orchestratorRules"] += "\n" + INHERIT
         said = self.told("The orchalyst settings for p changed", self.SKILL)
-        self.assertIn("setup last applied them: profile adaptive -> relay. ", said)
+        self.assertIn("setup last applied them: profile adaptive -> inherit. ", said)
         self.quiet()
         self.configure(only="opus")
-        self.told("only the configured worker; profile adaptive -> relay. ")
+        self.told("only the configured worker; profile adaptive -> inherit. ")
         self.answer("p", "later")
         self.quiet()
-        self.h.projects["p"]["config"]["orchestratorRules"] += "\n" + INHERIT
-        self.quiet()  # A relay stays a relay.
-        self.h.projects["p"]["config"]["orchestratorRules"] = INHERIT
-        self.told("profile adaptive -> inherit. ", self.SKILL)
+        config["orchestratorRules"] = RELAY
+        self.told("Pass this on to your parent", "profile adaptive -> relay. ")
+        self.quiet()
 
     def test_where_a_value_comes_from_is_no_change(self):
         self.h.enroll()
@@ -751,28 +755,58 @@ class AskTests(TurnCase):
         self.turn()
         self.h.run("p-1", "claude-code claude-opus-5-5 high", "orchestrator")
         self.told(
-            "This chat runs claude-code / claude-opus-5-5 / high",
+            "This chat (p-1) runs claude-code / claude-opus-5-5 / high",
             "claude-code / claude-opus-5-5 / xhigh",
             self.SKILL,
         )
         self.quiet()
         self.h.run("p-1", "claude-code default max", "orchestrator")
-        self.told("This chat runs claude-code / default / max")
+        self.told("This chat (p-1) runs claude-code / default / max")
         self.quiet()
         # The alias that setup leaves in place means the same model.
         self.h.run("p-1", "claude-code opus xhigh", "orchestrator")
         self.quiet()
 
+    def test_a_relay_passes_the_question_on(self):
+        """The user may not read the chat of a relay, so its parent asks."""
+
+        def passed_on(text):
+            self.assertEqual(
+                self.turn(),
+                f'Pass this on to your parent: "orchalyst says: {text} '
+                'I only relay, so please ask the user, once."',
+            )
+            self.quiet()
+
+        self.h.projects["p"]["config"]["orchestratorRules"] = RELAY
+        passed_on("p has no orchalyst settings in force, so its starts are not checked.")
+        self.h.enroll(rules=RELAY)
+        self.assertNotIn("Pass this on", self.turn())
+        self.configure(roles={"worker": {"effort": "high"}})
+        passed_on(
+            "The orchalyst settings for p changed since setup last applied them: worker effort "
+            "max -> high. The earlier ones stay in force until the user agrees."
+        )
+        self.configure(reset=("all",))
+        self.h.run("p-1", "claude-code claude-opus-5-5 high", "orchestrator")
+        passed_on(
+            "This chat (p-1) runs claude-code / claude-opus-5-5 / high, but the orchalyst "
+            "settings for p say claude-code / claude-opus-5-5 / xhigh."
+        )
+
     def test_an_orchestrator_that_was_switched_by_exception(self):
-        self.h.enroll()
-        self.turn()
-        self.permit("--agent claude --model claude-fable-5 --effort max")
-        command = "ao session switch $AO_SESSION_ID --model claude-fable-5 --effort max"
-        self.assertEqual(self.start(command), "")
-        self.h.run("p-1", "claude-code claude-fable-5 max", "orchestrator")
-        self.assertNotIn(self.SKILL, self.told("was used"))
-        self.quiet()
-        self.quiet()
+        for rules in ("", RELAY):
+            with self.subTest(rules):
+                self.h.enroll(rules=rules)
+                self.h.run("p-1", "claude-code claude-opus-5-5 xhigh", "orchestrator")
+                self.turn()
+                self.permit("--agent claude --model claude-fable-5 --effort max")
+                command = "ao session switch $AO_SESSION_ID --model claude-fable-5 --effort max"
+                self.assertEqual(self.start(command), "")
+                self.h.run("p-1", "claude-code claude-fable-5 max", "orchestrator")
+                self.assertNotIn("ask the user", self.told("was used"))
+                self.quiet()
+                self.quiet()
 
     def test_later_is_quiet_in_this_session(self):
         self.h.enroll()

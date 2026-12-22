@@ -8,7 +8,7 @@ current config, so a project that was not set up is never refused anything.
 nothing twice in one conversation.
 
 Both keep their notes in the state folder: `chat-HASH.json` holds what a conversation was told,
-`later-HASH.json` and `unmanaged-HASH.json` an answer of the owner, and `allow-ID.json` one
+`later-HASH.json` and `unmanaged-HASH.json` an answer of the user, and `allow-ID.json` one
 exception, called `used-ID.json` once a start has used it.
 """
 
@@ -33,10 +33,13 @@ TEXT_LIMIT = 10_000  # characters Claude Code takes from a hook
 EXCEPTION_LIFE = 3600
 KEEP_NOTES = 30 * 86400
 WAY_OUT = (
-    "If this keeps happening, the owner can turn the plugin off with "
+    "If this keeps happening, the user can turn the plugin off with "
     "`claude plugin disable orchalyst@orchalyst`, then `/reload-plugins` in the chat."
 )
-ASK = "Load the orchalyst:settings skill to ask the owner, once. Other work can go on meanwhile."
+ASK = "Load the orchalyst:settings skill to ask the user, once. Other work can go on meanwhile."
+PASS_ON = (
+    'Pass this on to your parent: "orchalyst says: {} I only relay, so please ask the user, once."'
+)
 
 
 class Host(core.Host):
@@ -187,7 +190,7 @@ def defaults(p: dict) -> dict[str, Role]:
 
 
 def allow(args) -> int:
-    """Record the owner's yes to one start that the settings in force do not allow."""
+    """Record the user's yes to one start that the settings in force do not allow."""
     if settings.load_applied(core.ROOT, args.project) is None:
         raise Issue(f"No settings are in force for {args.project}, so it needs no exception.")
     item = {
@@ -343,10 +346,10 @@ def brief(chat: Chat, sid: str, pid: str, compacted: bool):
     if not same(applied, now):
         text = f"The orchalyst settings for {pid} changed since setup last applied them: "
         text += f"{difference(applied, now)}. "
-        text += "The earlier ones stay in force until the owner agrees."
+        text += "The earlier ones stay in force until the user agrees."
         tell_question(chat, sid, now, "changed", text)
     elif not mine.ok or mine.exception:
-        text = f"This chat runs {named(me)}, but the orchalyst settings for {pid} say "
+        text = f"This chat ({sid}) runs {named(me)}, but the orchalyst settings for {pid} say "
         text += named(applied["targets"]["orchestrator"]) + "."
         tell_question(chat, sid, now, "chat " + named(me), "" if mine.ok else text)
 
@@ -355,7 +358,7 @@ def settings_text(applied: dict) -> str:
     """The settings in force, in one short paragraph."""
     roles, profile = applied["targets"], applied["profile"]
     worker, reviewer = named(roles["worker"]), named(roles["reviewer"])
-    text = f"The orchalyst settings for {applied['project']}: this orchestrator runs "
+    text = f"The orchalyst settings for {applied['project']}: this orchestrator should run "
     text += named(roles["orchestrator"]) + ". "
     if profile == "relay":
         text += "This project only relays, so its parent starts the workers. "
@@ -386,7 +389,7 @@ def settings_text(applied: dict) -> str:
 
 
 def tell_workers(chat: Chat, workers: list[dict], runs):
-    """Name each running worker that fits nothing allowed, such as one started in the app."""
+    """Name each running worker that fits nothing allowed, whoever started it."""
     told, misfits = chat.notes["told"], []
     for worker in workers:
         key = "worker " + worker["id"]
@@ -399,8 +402,8 @@ def tell_workers(chat: Chat, workers: list[dict], runs):
     if misfits:
         rest = f" and {len(misfits) - 10} more" if len(misfits) > 10 else ""
         chat.said.append(
-            f"Running workers that do not fit these settings: {', '.join(misfits[:10])}{rest}. "
-            "They keep running. Mention them to the owner, who may have started them in the app."
+            f"Running workers that do not match these settings: {', '.join(misfits[:10])}{rest}. "
+            "They keep running."
         )
 
 
@@ -417,25 +420,27 @@ def tell_exceptions(chat: Chat, sid: str, pid: str):
             state = "was used" if item["used"] else f"is allowed until {until(item)}"
             chat.said.append(
                 f"One-time exception for {item['project']}: one start of {named(item)} {state}. "
-                f'Reason: "{item["reason"]}". Tell the owner if they did not ask for it.'
+                f'Reason: "{item["reason"]}". If the user did not ask for it, report it.'
             )
         elif item["used"] or item["expires"] < time.time():
             # Only on a later turn, so a background conversation cannot hide it from this one.
             remove_private(core.ROOT / f"{kind}-{item['id']}.json")
 
 
-# Asking the owner
+# Asking the user
 
 
 def tell_question(chat: Chat, sid: str, now: dict, reason: str, text: str):
-    """Say that the owner has something to decide: once, and not after they said later."""
+    """Say that the user has something to decide: once, and not after they said later."""
     asked, later = chat.notes["asked"], read_private(later_file(sid))
     if later and same(later, now):
         return
     if asked and asked["reason"] == reason and same(asked, now):
         return
     chat.notes["asked"] = {**now, "reason": reason}
-    if text:
+    if text and now["profile"] == "relay":
+        chat.said.append(PASS_ON.format(text))  # The user may not read the chat of a relay.
+    elif text:
         chat.said.append(f"{text} {ASK}")
 
 
@@ -482,7 +487,7 @@ def difference(applied: dict, now: dict) -> str:
 
 
 def answer(args) -> int:
-    """Remember that the owner put the question off, or does not want this project managed."""
+    """Remember that the user put the question off, or does not want this project managed."""
     pid, (sid, here) = args.project, this_chat()
     h = Host(START_LIMIT)
     p = h.project(pid)
