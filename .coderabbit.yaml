@@ -7,6 +7,11 @@ reviews:
   behavior:
     path_filters:
       - '!orchalyst/vendor/**'
+    auto_approvals:
+      enabled: true
+      allow_author_approval: true
+      approve_on_skipped_review: true
+      min_blocking_severity: major
     status:
       fail_on_error: true
     code_guidelines:
@@ -32,9 +37,9 @@ reviews:
         mode: apply
         instructions:
           - label: policy
-            instructions: Changes to role settings, routing tiers, model detection or managed instruction rules (orchalyst/settings.py, targets, routes, detect, merged, policy, worker_policy and the review policy in orchalyst/core.py, and .coderabbit/instructions/policy.md).
+            instructions: Changes to role settings, routing tiers, model detection, managed instruction rules, or what the Claude Code plugin refuses, says or asks (orchalyst/settings.py, orchalyst/starts.py, orchalyst/judge.py, orchalyst/hooks.py, hooks/, skills/, targets, routes, detect, merged, policy, worker_policy and the review policy in orchalyst/core.py, and .coderabbit/instructions/policy.md).
           - label: apply
-            instructions: Changes to setup or restore writes, chat switching, locks, pending records, applied records, backups or private state files (proposed, applied_record, write_config, snapshot, switch_record, apply_lock, the pending functions, restore_plan, setup and run_setup in orchalyst/core.py, save, load_applied and save_applied in orchalyst/settings.py, and orchalyst/files.py).
+            instructions: Changes to setup or restore writes, chat switching, locks, pending records, applied records, backups or private state files (proposed, applied_record, write_config, snapshot, switch_record, apply_lock, the pending functions, restore_plan, setup and run_setup in orchalyst/core.py, save, load_applied and save_applied in orchalyst/settings.py, the notes, answers and exceptions in orchalyst/hooks.py, and orchalyst/files.py).
           - label: hosts
             instructions: Changes to host access through ao, WSL or ssh, or to inventory (Host, path_entries, find_program, local_ao, windows_program, inventory and its helpers in orchalyst/core.py, and orchalyst.cmd).
           - label: cli
@@ -42,7 +47,7 @@ reviews:
           - label: ui
             instructions: Changes to the terminal app (orchalyst/app/, orchalyst/text.py, scripts/capture_app.py).
           - label: release
-            instructions: Changes to the installer, the release build or the release workflow (install.sh, scripts/build_release.py, .github/workflows/release.yml, .coderabbit/instructions/releases.md, and orchalyst/__init__.py, whose __version__ the build and CI read).
+            instructions: Changes to the installer, the release build, the release workflow or what Claude Code installs (install.sh, scripts/build_release.py, .github/workflows/release.yml, .claude-plugin/, .coderabbit/instructions/releases.md, and orchalyst/__init__.py, whose __version__ the build and CI read).
           - label: docs
             instructions: Changes to Markdown documentation or assets (README.md, ARCHITECTURE.md, DEV.md, CONTRIBUTING.md, CODING_GUIDELINES.md, SECURITY.md, CHANGELOG.md, LICENSE, .github/assets/).
           - label: tests
