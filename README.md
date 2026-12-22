@@ -245,9 +245,9 @@ CLAUDE_CONFIG_DIR=FOLDER claude plugin install orchalyst@orchalyst
 
 New chats load it. In a running one, `/reload-plugins` does.
 
-**One start with another model.** Ask for it in the chat. The coordinator confirms the agent, model and effort with you and records the exception with `orchalyst allow`. It covers one start within the hour, never an automation or a looser approval mode. The coordinator is told about every exception, so one you did not ask for shows up.
+**One start with another model.** Ask for it in the chat. The coordinator confirms the agent, model and effort with you and records the exception with `orchalyst allow`. It covers one start within the hour, and is used up even if that start fails. It never covers a looser approval mode, nor a start that can repeat, such as an automation or one in a loop. The coordinator is told about every exception, so one you did not ask for shows up.
 
-**If it gets in the way.** Where settings are in force, a start that cannot be checked is refused with the reason, for example when Orchestrator does not answer. A turn is never held up. To turn the plugin off, run `claude plugin disable orchalyst@orchalyst` in that account, then `/reload-plugins` in the chat. Without the `orchalyst` command, the plugin says so once per chat and does nothing else.
+**If it gets in the way.** Where settings are in force, a start that cannot be checked is refused with the reason, for example when Orchestrator does not answer. A turn is never refused. To turn the plugin off, run `claude plugin disable orchalyst@orchalyst` in that account, then `/reload-plugins` in the chat. Without the `orchalyst` command, the plugin says so once per chat and does nothing else.
 
 ### What the plugin does not cover
 
@@ -255,10 +255,10 @@ It keeps a cooperative coordinator on your settings. It is not a sandbox, and it
 
 - **Claude Code's own subagents,** which run inside a chat, and chats in Codex or another agent.
 - **The right tier.** When workers are picked by task, it can tell that a model fits no tier, not that the task got the wrong one.
-- **Hidden starts,** made by a script file or another program, over SSH, by `ao setup --start`, or through a variable, an alias or a function from outside the command. Like a worker started in the app or by an automation, one is reported on the next turn of its project's coordinator.
+- **Hidden starts,** made by a script file or another program, over SSH, by another `ao` command such as `ao setup --start`, or through a variable, an alias or a function from outside the command. Like a worker started in the app or by an automation, one is reported on the next turn of its project's coordinator.
 - **Hidden targets.** From a chat of a project without settings in force, a start with its project, session, host or whole command in a variable is not checked, even if it goes to a project that has them.
 - **Other hosts.** A start with `--host` is not checked, even if it names this host, since each host has its own settings.
-- **Built-in reviews and standalone workers.** The managed instructions forbid Orchestrator's built-in reviewer, but the plugin does not stop it. A worker started with `--standalone` belongs to no project, so no settings apply to it.
+- **Built-in reviews, standalone workers and chats without a project.** The managed instructions forbid Orchestrator's built-in reviewer, but the plugin does not stop `ao review trigger`. A worker started with `--standalone` belongs to no project, so no settings apply to it. In a chat that belongs to none, nothing is checked, not even a start in a project with settings in force.
 - **The approval mode of a running session,** which Orchestrator does not report, so a fork is not checked for it.
 - **A check that crashes or hangs.** If the `orchalyst` command itself crashes, or has not answered within 60 seconds, the start goes through. The coordinator's next turn names a worker that does not fit.
 - **Windows.** The hooks are built for Linux and WSL, and untested on Windows. Without Git Bash they cannot run there, so nothing is checked and nothing is blocked.
