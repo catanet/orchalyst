@@ -515,6 +515,34 @@ def role_config(agent, model, effort, approval=None, key="agent"):
     return {key: agent, "agentConfig": config}
 
 
+class ApprovalTests(unittest.TestCase):
+    def test_the_mode_in_effect_follows_the_rule_of_orchestrator(self):
+        def mode(name):
+            return {"agentConfig": {"permissions": name}}
+
+        for config, worker, orchestrator in (
+            ({}, ("", ""), ("", "")),
+            ({"agentConfig": {}, "worker": {"agentConfig": {}}, "orchestrator": {}}, ("", ""), ("", "")),
+            ({"worker": mode("auto")}, ("auto", ""), ("", "")),
+            ({"orchestrator": mode("auto")}, ("auto", "from the orchestrator"), ("auto", "")),
+            ({"worker": mode("default"), "orchestrator": mode("auto")}, ("default", ""), ("auto", "")),
+            (mode("default"), ("default", "project-wide"), ("default", "project-wide")),
+            (
+                {**mode("default"), "orchestrator": mode("auto")},
+                ("default", "project-wide"), ("auto", ""),
+            ),
+            ({**mode("default"), "worker": mode("auto")}, ("auto", ""), ("default", "project-wide")),
+        ):
+            with self.subTest(config=config):
+                self.assertEqual(op.approval_in_effect(config, "worker"), worker)
+                self.assertEqual(op.approval_in_effect(config, "orchestrator"), orchestrator)
+                self.assertEqual(op.approval(config, "worker"), worker[0])
+                # Nothing but its own entry gives a reviewer a mode.
+                self.assertEqual(op.approval_in_effect(config, "reviewer"), ("", ""))
+                config = {**config, "reviewers": [mode("auto")]}
+                self.assertEqual(op.approval_in_effect(config, "reviewer"), ("auto", ""))
+
+
 class CheckTests(unittest.TestCase):
     """How check compares saved roles, the reviewer and the running chat with the settings."""
 
@@ -574,8 +602,10 @@ class CheckTests(unittest.TestCase):
         self.config["orchestrator"]["agentConfig"]["effort"] = "high"
         self.assertFlagged(
             "orchestrator: claude-code/claude-opus-5-5/high -> claude-code/claude-opus-5-5/xhigh",
-            "worker approval: unset -> bypass-permissions",
+            # A worker that someone starts by hand has no orchestrator to follow.
+            "worker approval: bypass-permissions (from the orchestrator) -> bypass-permissions. Review setup.",
         )
+        self.assertNotIn("Bypass", str(self.report()["notes"]))
         del self.config["orchestrator"], self.config["worker"]
         self.assertFlagged(
             "orchestrator: unset/unset/unset -> ", "orchestrator approval: unset -> ",
@@ -616,6 +646,47 @@ class CheckTests(unittest.TestCase):
         )
         self.assertEqual(notes(chosen("worker")), [start + " --orchestrator --approval keep"])
         self.assertEqual(notes(chosen("worker", "orchestrator")), [])
+
+    def test_an_approval_for_the_whole_project_counts_for_a_role_without_its_own(self):
+        for role in op.ROLES:
+            del self.config[role]["agentConfig"]["permissions"]
+        self.config["agentConfig"] = {"permissions": "default"}
+        self.assertFlagged(
+            "orchestrator approval: default (project-wide) -> bypass-permissions. Review setup.",
+            "worker approval: default (project-wide) -> bypass-permissions. Review setup.",
+        )
+        self.config["agentConfig"] = {"permissions": "bypass-permissions"}
+        self.assertClean()
+        # No other approval carries over to a reviewer.
+        self.assertFlagged(
+            "reviewer approval: unset -> bypass-permissions. Review setup.",
+            s=configured(reviewer={"approval": "bypass-permissions"}),
+        )
+
+    def test_a_worker_without_an_approval_follows_its_orchestrator(self):
+        def settle(**orchestrator):
+            layer = {"worker": {"approval": "keep"}, "orchestrator": orchestrator}
+            return settings.resolve({"version": 1, "defaults": layer, "projects": {}}, "p")
+
+        def notes(s):
+            return [note for note in self.report(s)["notes"] if "Bypass" in note]
+
+        del self.config["worker"]["agentConfig"]["permissions"]
+        self.assertClean(settle())  # Both are on Bypass already.
+        del self.config["orchestrator"]["agentConfig"]["permissions"]
+        flags = (
+            "orchestrator approval: unset -> bypass-permissions. Review setup.",
+            "worker approval: unset -> bypass-permissions (from the orchestrator). Review setup.",
+        )
+        self.assertFlagged(*flags, s=settle())
+        (note,) = notes(settle())
+        self.assertTrue(note.endswith(" --worker --approval keep --orchestrator --approval keep"), note)
+        # The user chose it for the orchestrator, and so for the workers that follow.
+        self.assertFlagged(*flags, s=settle(approval="bypass-permissions"))
+        self.assertEqual(notes(settle(approval="bypass-permissions")), [])
+        # A mode for the whole project comes before the orchestrator's.
+        self.config["agentConfig"] = {"permissions": "default"}
+        self.assertFlagged("orchestrator approval: default (project-wide) -> ", s=settle())
 
     def test_the_reviewer_entry_is_compared(self):
         self.config["reviewers"] = [{"harness": "codex"}]

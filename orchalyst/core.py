@@ -29,6 +29,7 @@ LEGACY_START = "<!-- orch-policy:begin -->"
 LEGACY_END = "<!-- orch-policy:end -->"
 ROLES = ("orchestrator", "worker")
 BYPASS = "bypass-permissions"
+FOLLOWED = "from the orchestrator"  # Where a worker without an approval of its own gets one.
 SEVERAL_REVIEWERS = "More than one reviewer. Setup leaves that list alone. Keep one to manage it."
 
 
@@ -398,8 +399,33 @@ def saved(c, role):
     return agent, ac.get("model", ""), ac.get("effort", "")
 
 
+def approval_in_effect(c, role, goals=None):
+    """A role's approval mode and where it comes from, by Orchestrator's own rule.
+
+    A role without its own takes the project-wide one, and a worker with neither takes the mode
+    of the orchestrator that starts it, if one does. A reviewer takes no other. With goals, the
+    answer is for after setup.
+    """
+    goal = goals.get(role) if goals else None
+    own = role_spec(c, role).get("agentConfig", {}).get("permissions", "")
+    if goal and goal.approval != "keep":
+        own = goal.approval
+    if own or role == "reviewer":
+        return own, ""
+    shared = c.get("agentConfig", {}).get("permissions", "")
+    if shared:
+        return shared, "project-wide"
+    followed = approval_in_effect(c, "orchestrator", goals)[0] if role == "worker" else ""
+    return followed, FOLLOWED if followed else ""
+
+
 def approval(c, role):
-    return role_spec(c, role).get("agentConfig", {}).get("permissions", "")
+    """The approval mode in effect for a role. Empty if the project sets none."""
+    return approval_in_effect(c, role)[0]
+
+
+def describe_approval(mode, source):
+    return (mode or "unset") + (f" ({source})" if source else "")
 
 
 def describe(fields):
@@ -623,10 +649,16 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
             wanted = match_alias(models, s, wanted, current[:2])
         if current != wanted:
             differences.append(f"{role}: {describe(current)} -> {describe(wanted)}. Review setup.")
-        mine, theirs = expected[role].approval, approval(c, role)
-        if mine not in ("keep", theirs):
-            differences.append(f"{role} approval: {theirs or 'unset'} -> {mine}. Review setup.")
-            if mine == BYPASS and s.sources[role + ".approval"] == "built-in":
+        before, after = approval_in_effect(c, role), approval_in_effect(c, role, expected)
+        # A mode for the whole project always counts, but not every worker has one to follow.
+        if before[0] != after[0] or before[1] == FOLLOWED != after[1]:
+            differences.append(
+                f"{role} approval: {describe_approval(*before)} -> {describe_approval(*after)}. "
+                "Review setup."
+            )
+            chosen = "orchestrator" if after[1] == FOLLOWED else role
+            built_in = s.sources[chosen + ".approval"] == "built-in"
+            if built_in and after[0] == BYPASS != before[0]:
                 unchosen.append(role)
     if unchosen and not h.external:
         notes.append(bypass_note(pid, s, unchosen, preview=True))
@@ -1020,9 +1052,11 @@ def changes(old, new):
         before, after = saved(old, role), saved(new, role)
         if before != after:
             result.append(f"{role} {describe(before)} -> {describe(after)}")
-        before, after = approval(old, role) or "unset", approval(new, role) or "unset"
+        before, after = approval_in_effect(old, role), approval_in_effect(new, role)
         if before != after:
-            result.append(f"{role} approval {before} -> {after}")
+            result.append(
+                f"{role} approval {describe_approval(*before)} -> {describe_approval(*after)}"
+            )
     for k in MANAGED:
         if k in ROLES or (k == "reviewers" and not several) or old.get(k) == new.get(k):
             continue
