@@ -76,7 +76,9 @@ def retries(start, reason):
     if "Write this start as a single command." in reason:
         start = replace(start, repeats=False)
         yield start
-    if start.kind in ("switch", "fork") and "Start a" in reason:
+    if "a worker whose name starts with 'Review:'" in reason:
+        start = Start("worker", name="Review: it")
+    elif start.kind in ("switch", "fork") and "Start a" in reason:
         start = Start("worker")
     bare = replace(start, agent="", model="", effort="", approval="", unreadable=())
     if default := re.search(r"name exactly that in the ao automation command: (.+)\.$", reason):
@@ -398,8 +400,31 @@ class JudgeTests(unittest.TestCase):
         self.allow(create + "--harness codex --model gpt-6.2-sol")
         self.refuse(create + "--effort max", "command: codex / gpt-6.2-sol / no effort.")
 
-    def test_reviews_are_not_checked(self):
-        self.allow("ao review trigger", "ao review trigger --agent $A --model x --effort $E $MORE")
+    def test_the_built_in_reviewer_is_refused(self):
+        reason = (
+            "Orchestrator's built-in reviewer posts on the PR under the user's account. Start a "
+            "private review worker instead: a worker whose name starts with 'Review:', with the "
+            "project's reviewer setting. "
+        )
+        auto, bypass = {"approval": "auto"}, {"approval": "bypass-permissions"}
+        default = "This project uses only its saved default. Start a worker without --agent, "
+        for record, saved, options in (
+            (applied(), {}, f"Use {OPUS}."),
+            (applied(mode="only"), {}, f"Use {OPUS}."),
+            (applied(reviewer={"effort": "low"}), {}, f"Use {OPUS.replace('max', 'low')}."),
+            (applied(worker=auto), bypass, f"Use {OPUS.replace('--e', '--permission auto --e')}."),
+            (applied("inherit"), {}, default + "--model, --effort and --permission."),
+        ):
+            # Not even an exception for what the reviewer would run covers it.
+            self.use(record, exceptions=[SOL_ONCE], worker=saved)
+            for command in (
+                "ao review trigger",
+                "ao review trigger p-7 " + SOL,
+                "ao review trigger --agent $A --model x --effort $E $MORE",
+                'ao review trigger "$ID" --host "$HOST"',
+            ):
+                self.refuse(command)
+                self.assertEqual(self.judge(the_start(command)).reason, reason + options)
 
     def test_a_worker_without_a_project_is_not_checked(self):
         self.allow("ao spawn --standalone " + SOL, "ao spawn --standalone --model $M")
@@ -413,6 +438,7 @@ class JudgeTests(unittest.TestCase):
             "ao session fork p-7 --host demo",
             'ao session switch "$ID" codex --host demo',
             "ao subagent start Look --agent codex --host demo",
+            "ao review trigger p-7 --host demo",
         )
 
     def test_a_hidden_value_has_to_be_written_out(self):
@@ -679,7 +705,7 @@ class JudgeTests(unittest.TestCase):
             for kind in kinds
             if not o[3] or kind != COMMANDS["automation"]  # which has no --permission
         ]
-        starts.append(the_start("ao session fork p-7"))
+        starts += [the_start("ao session fork p-7"), the_start("ao review trigger")]
         chat = running("claude-code opus high", "orchestrator")
         facts = zip(changes, (running(), chat, running(kind="subagent")))
         refused = 0
