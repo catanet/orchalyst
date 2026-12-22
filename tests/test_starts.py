@@ -10,8 +10,13 @@ from orchalyst.starts import Start, read_command, read_tool
 WORKER = Start("worker")
 
 
-def named(name):
-    return Start("worker", name=name)
+def named(name, **more):
+    return Start("worker", name=name, **more)
+
+
+def unfollowed(kind="worker"):
+    """What is known of a start in text that cannot be followed."""
+    return Start(kind, unreadable=("command",), repeats=True)
 
 
 class Table(unittest.TestCase):
@@ -24,6 +29,10 @@ class Table(unittest.TestCase):
     def found(self, *texts):
         """Every text must run `ao spawn --name x` once."""
         self.check(*((text, named("x")) for text in texts))
+
+    def repeated(self, *texts):
+        """The same start, where it may run more than once."""
+        self.check(*((text, named("x", repeats=True)) for text in texts))
 
     def not_found(self, *texts):
         self.check(*((text,) for text in texts))
@@ -119,7 +128,7 @@ class CommandTests(Table):
             ("ao automation update a-1 --model m", Start("automation", model="m")),
             ("ao automation update --harness '' a-1", Start("automation")),
             ("ao automations update a-1 --effort $E", Start("automation", unreadable=("effort",))),
-            ("ao automation create 'x", Start("automation", unreadable=("command",))),
+            ("ao automation create 'x", unfollowed("automation")),
         )
 
     def test_reviews(self):
@@ -180,9 +189,6 @@ class PositionTests(Table):
             "if ao spawn --name x; then ls; fi",
             "if ls; then ao spawn --name x; else ls; fi",
             "ls || { ! ao spawn --name x; }",
-            "for i in 1 2; do ao spawn --name x; done",
-            "while read -r line; do ao spawn --name x; done < list",
-            "until ao spawn --name x; do sleep 1; done",
             "start() { ao spawn --name x; }\nstart",
             "function start { ao spawn --name x; }\nstart",
             "time { ao spawn --name x; }",
@@ -195,7 +201,6 @@ class PositionTests(Table):
             "diff <(ao spawn --name x) log",
             "ls > >(ao spawn --name x)",
             "((n++)); ao spawn --name x",
-            "for ((i = 0; i < 1<<2; i++)); do ao spawn --name x; done",
             "((ls); ao spawn --name x)",
             "{ (ao spawn --name x); }",
             "case $1\nin go) ao spawn --name x ;; esac",
@@ -267,16 +272,18 @@ class PositionTests(Table):
         )
 
     def test_found_behind_a_variable_or_a_helper(self):
-        self.found(
+        self.repeated(
             "$DRY_RUN ao spawn --name x",
             "${DRY:+echo} ao spawn --name x",
             "T='timeout 60'; $T ao spawn --name x",
-            'T=60; timeout "$T" ao spawn --name x',
             'before=(nice -n 5); "${before[@]}" ao spawn --name x',
             'run() { echo "+ $*"; "$@"; }\nrun ao spawn --name x',
             "retry 3 ao spawn --name x",
             'bash -c "$BEFORE ao spawn --name x"',
             "retry 3 bash -c 'ao spawn --name x'",
+        )
+        self.found(
+            'T=60; timeout "$T" ao spawn --name x',
             "timeout 60 $AO spawn --name x",
             "sudo -u me $AO spawn --name x",
             "flock /tmp/lock $AO spawn --name x",
@@ -292,11 +299,13 @@ class PositionTests(Table):
             "script -qc 'ao spawn --name x' log",
             "script -q /dev/null -c 'ao spawn --name x'",
             "script --log-timing times log -c 'ao spawn --name x'",
+            "su me -c 'A=1 ao spawn --name x'",
+            "env A='2 3' $AO spawn --name x",
+        )
+        self.repeated(
             "trap 'ao spawn --name x' EXIT",
             "watch -n 5 'ao spawn --name x'",
-            "su me -c 'A=1 ao spawn --name x'",
             "trap 'A=1; ao spawn --name x' EXIT",
-            "env A='2 3' $AO spawn --name x",
         )
         self.not_found(
             "timeout 60 python3 check.py 'ao spawn --name x'",
@@ -305,44 +314,39 @@ class PositionTests(Table):
         )
 
     def test_words_that_find_adds(self):
+        name = Start("worker", unreadable=("name",), repeats=True)
+        session = Start("switch", unreadable=("session",), repeats=True)
         self.check(
-            (
-                "find . -name '*.md' -exec ao spawn --name {} \\;",
-                Start("worker", unreadable=("name",)),
-            ),
-            (
-                "find . -exec sh -c 'ao spawn --name \"$1\"' _ {} \\;",
-                Start("worker", unreadable=("name",)),
-            ),
-            ("find . -exec ao session switch {} ';'", Start("switch", unreadable=("session",))),
+            ("find . -name '*.md' -exec ao spawn --name {} \\;", name),
+            ("find . -exec sh -c 'ao spawn --name \"$1\"' _ {} \\;", name),
+            ("find . -exec ao session switch {} ';'", session),
         )
 
     def test_words_that_xargs_adds(self):
+        name = Start("worker", unreadable=("name",), repeats=True)
+        fork = Start("fork", unreadable=("session",), repeats=True)
         self.check(
-            ("ls | xargs -n1 ao spawn --project p --prompt", Start("worker", project="p")),
-            ("ls | xargs ao spawn --name", Start("worker", unreadable=("name",))),
+            (
+                "ls | xargs -n1 ao spawn --project p --prompt",
+                Start("worker", project="p", repeats=True),
+            ),
+            ("ls | xargs ao spawn --name", name),
             (
                 "ls | xargs -0 -P 2 ao spawn --project p",
-                Start("worker", project="p", unreadable=("command",)),
+                Start("worker", project="p", unreadable=("command",), repeats=True),
             ),
             (
                 "ls | xargs -I{} ao spawn --name 'Fix {}' --model m",
-                Start("worker", model="m", name="Fix ", unreadable=("name",)),
+                Start("worker", model="m", name="Fix ", unreadable=("name",), repeats=True),
             ),
-            ("ls | xargs -0I % ao session fork %", Start("fork", unreadable=("session",))),
-            (
-                "ls | xargs --max-args 1 --max-procs 4 ao spawn --name",
-                Start("worker", unreadable=("name",)),
-            ),
-            ("ls | xargs --max-lines ao spawn --name", Start("worker", unreadable=("name",))),
-            (
-                "ls | xargs --replace=% ao session fork %",
-                Start("fork", unreadable=("session",)),
-            ),
-            ("ls | xargs -i ao session fork {}", Start("fork", unreadable=("session",))),
-            ("ls | xargs -I{} bash -c 'ao spawn --name x' _ {}", named("x")),
+            ("ls | xargs -0I % ao session fork %", fork),
+            ("ls | xargs --max-args 1 --max-procs 4 ao spawn --name", name),
+            ("ls | xargs --max-lines ao spawn --name", name),
+            ("ls | xargs --replace=% ao session fork %", fork),
+            ("ls | xargs -i ao session fork {}", fork),
             ("ls | xargs grep 'ao spawn'",),
         )
+        self.repeated("ls | xargs -I{} bash -c 'ao spawn --name x' _ {}")
 
     def test_several_starts(self):
         self.check(
@@ -501,7 +505,7 @@ class ExpansionTests(Table):
 
 class VariableTests(Table):
     def test_a_start_that_is_kept_in_a_variable(self):
-        unclear = Start("worker", unreadable=("command",))
+        unclear = unfollowed()
         self.check(
             ("start='ao spawn --model m'\n$start --name a\n$start --name b", unclear, unclear),
             ("start='ao spawn'; eval \"$start --name x\"", unclear),
@@ -518,14 +522,14 @@ class VariableTests(Table):
             ("start='ao spawn'; $T $start --name x", unclear),
             ("start='ao spawn'; again=\"$start --name x\"; $again", unclear),
             ("start=ao; start=\"$start spawn\"; $start", unclear),
-            ("start='ao session'; $start switch p-1", Start("switch", unreadable=("command",))),
+            ("start='ao session'; $start switch p-1", unfollowed("switch")),
             ("for start in ls 'ao spawn --name x'; do $start; done", unclear),
             ("alias start='ao spawn --model m'\nstart --name x", unclear),
             ("start=$(cat <<'EOF'\nao spawn --name x\nEOF\n)\nbash -c \"$start\"", unclear),
         )
 
     def test_a_start_that_is_kept_in_an_array(self):
-        unclear = Start("worker", unreadable=("command",))
+        unclear = unfollowed()
         self.check(
             ('start=(ao spawn\n  --name x)\n"${start[@]}" --model m', unclear),
             ('options=(spawn --name "a b"); ao "${options[@]}"', unclear),
@@ -535,8 +539,8 @@ class VariableTests(Table):
         )
 
     def test_a_part_of_the_command_that_is_kept_in_a_variable(self):
-        unclear = Start("worker", unreadable=("command",))
-        switch = Start("switch", unreadable=("command",))
+        unclear = unfollowed()
+        switch = unfollowed("switch")
         self.check(
             ("verb=spawn; ao $verb --name x", unclear),
             ("verb=spawn; ao --project p $OPTIONS $verb", unclear),
@@ -546,13 +550,13 @@ class VariableTests(Table):
             ("for verb in list switch; do ao session $verb p-1; done", switch),
             (
                 "action=session.fork; ao call \"$action\" --input '{}'",
-                Start("fork", unreadable=("command",)),
+                unfollowed("fork"),
             ),
-            ("verb=fork; ao call session.$verb", Start("fork", unreadable=("command",))),
+            ("verb=fork; ao call session.$verb", unfollowed("fork")),
         )
 
     def test_a_start_that_is_given_to_a_function(self):
-        unclear = Start("worker", unreadable=("command",))
+        unclear = unfollowed()
         self.check(
             ('start() { ao "$@"; }; start spawn --name x', unclear),
             ('function start { ao "$@"; }\nstart spawn', unclear),
@@ -567,8 +571,8 @@ class VariableTests(Table):
         )
 
     def test_every_kind_of_start_that_a_variable_gives(self):
-        review = Start("review", unreadable=("command",))
-        worker = Start("worker", unreadable=("command",))
+        review = unfollowed("review")
+        worker = unfollowed()
         self.check(
             ("c='ao review trigger; ao spawn; ao spawn'; eval \"$c\"", review, worker),
             ('r() { ao "$@"; }; r review trigger; r spawn --name x', review, worker),
@@ -581,7 +585,7 @@ class VariableTests(Table):
             'AO=/usr/bin/ao; "$AO" spawn --name x',
             "AO=$(command -v ao); $AO spawn --name x",
         )
-        unclear = Start("worker", unreadable=("command",))
+        unclear = unfollowed()
         self.check(
             ("AO='ao --project other'; $AO spawn --name x", unclear),
             ("AO='timeout 60 ao'; $AO spawn --name x", unclear),
@@ -597,13 +601,16 @@ class VariableTests(Table):
             ("env AO_PROJECT_ID=other ao spawn", project),
             ("timeout 60 env -u AO_PROJECT_ID ao spawn", project),
             ("unset AO_PROJECT_ID; ao spawn", project),
-            ("for AO_PROJECT_ID in p q; do ao spawn; done", project),
-            ("while read -r AO_PROJECT_ID; do ao spawn; done < projects", project),
             ("AO_SESSION_ID=p-2 ao subagent start Fix", Start("subagent", unreadable=("session",))),
             (
                 'AO_SESSION_ID=p-2; ao session fork "$AO_SESSION_ID"',
                 Start("fork", unreadable=("session",)),
             ),
+        )
+        again = Start("worker", unreadable=("project",), repeats=True)
+        self.check(
+            ("for AO_PROJECT_ID in p q; do ao spawn; done", again),
+            ("while read -r AO_PROJECT_ID; do ao spawn; done < projects", again),
         )
         self.check(
             ("AO_PROJECT_ID=other ao spawn --project p", Start("worker", project="p")),
@@ -806,7 +813,6 @@ class ConfigTests(Table):
             '~/.local/bin/orchalyst restore p "$BACKUP" --apply',
             'orchalyst allow p --agent codex --model "$M" --effort max --reason "ao spawn"',
             "timeout 60 orchalyst setup p --apply | tail -5",
-            "python3 -m orchalyst setup p --apply",
         )
         self.check(*((text, Start("config", project="p")) for text in texts))
 
@@ -817,26 +823,34 @@ class ConfigTests(Table):
             ("AO_PROJECT_ID=q; orchalyst setup $AO_PROJECT_ID --apply", hidden),
             ('orchalyst setup "$P" --only $M --apply', hidden),
             ('orchalyst restore "$P" "$BACKUP" --apply', hidden),
-            ("for p in p q; do orchalyst setup $p --apply; done", hidden),
             ("orchalyst allow $P --agent codex", hidden),
             ('ao project set-config "$P" --model "$M"', hidden),
             ('echo "{\\"id\\":\\"$P\\"}" | ao call project.configure --input -', hidden),
             ("ao project set-config p --host demo", Start("config", project="p", host="demo")),
         )
+        self.check(
+            ("python3 -m orchalyst setup p --apply", Start("config", project="p", repeats=True)),
+            (
+                "for p in p q; do orchalyst setup $p --apply; done",
+                Start("config", unreadable=("project",), repeats=True),
+            ),
+        )
 
     def test_a_change_that_is_not_written_out(self):
-        unclear = Start("config", unreadable=("command",))
         self.check(
-            ('ao call project.configure --input "$INPUT"', unclear),
-            ("ao project set-config p 'x", unclear),
+            (
+                'ao call project.configure --input "$INPUT"',
+                Start("config", unreadable=("command",)),
+            ),
             (
                 "orchalyst setup p $OPTIONS",
                 Start("config", project="p", unreadable=("command",)),
             ),
+            ("ao project set-config p 'x", unfollowed("config")),
             (
                 "c='orchalyst allow p; ao spawn'; eval \"$c\"",
-                unclear,
-                Start("worker", unreadable=("command",)),
+                unfollowed("config"),
+                unfollowed(),
             ),
         )
 
@@ -871,7 +885,8 @@ class ConfigTests(Table):
         )
 
     def test_a_folder_with_the_name_of_the_command(self):
-        self.found("run_in ~/orchalyst ao spawn --name x", "mkdir orchalyst; ao spawn --name x")
+        self.repeated("run_in ~/orchalyst ao spawn --name x")
+        self.found("mkdir orchalyst; ao spawn --name x")
 
 
 class HeredocTests(Table):
@@ -973,9 +988,100 @@ class ScriptTests(Table):
         )
 
 
+class RepeatTests(Table):
+    """Whether a start may run more than once."""
+
+    def test_a_start_in_a_loop(self):
+        self.repeated(
+            "for i in 1 2; do ao spawn --name x; done",
+            "for i in 1 2; do ao spawn --name x & done; wait",
+            "for ((i = 0; i < 1<<2; i++)); do ao spawn --name x; done",
+            "while read -r line; do ao spawn --name x; done < list",
+            "ls | while read -r line; do (ao spawn --name x); done",
+            "until ao spawn --name x; do sleep 1; done",
+            'until id="$(ao spawn --name x)"; do sleep 1; done',
+            "until id=`ao spawn --name x`; do sleep 1; done",
+            "select name in a b; do ao spawn --name x; done",
+            "if ls; then for i in 1 2; do ao spawn --name x; done; fi",
+            "for i in 1 2; do ((n += $(ao spawn --name x))); done",
+            "for i in 1 2; do cat <<EOF; done\n$(ao spawn --name x)\nEOF",
+        )
+        self.check(
+            (
+                "for i in 1 2; do ao session fork p-1; done",
+                Start("fork", session="p-1", repeats=True),
+            ),
+        )
+
+    def test_a_loop_goes_on_after_what_it_holds(self):
+        self.repeated(
+            "for i in 1 2; do for j in 1 2; do ls; done; ao spawn --name x; done",
+            "for i in 1 2; do { ls; }; ao spawn --name x; done",
+            "for i in 1 2; do run() { ls; }; ao spawn --name x; done",
+            "for i in 1 2; do case $i in done) ls ;; esac; ao spawn --name x; done",
+            "for i in 1 2; do [[ $i =~ ^(done|idle)$ ]]; ao spawn --name x; done",
+            "for i in 1 2; do states=(done idle); ao spawn --name x; done",
+        )
+
+    def test_a_start_next_to_a_loop(self):
+        self.found(
+            "ao spawn --name x; for i in 1 2; do ao session ls; done",
+            "for i in 1 2; do ls; done; ao spawn --name x",
+            "(until ls; do sleep 1; done) && ao spawn --name x",
+            "while ls; do case $1 in done) break ;; esac; done; ao spawn --name x",
+            "while read -r line; do echo $line; done < <(ao spawn --name x)",
+            "[[ $1 =~ ^(for|while)$ ]] && ao spawn --name x",
+            "words=(for while); ao spawn --name x",
+            "echo for i in 1 2; ao spawn --name x",
+        )
+
+    def test_a_script_and_a_loop(self):
+        self.repeated(
+            "for i in 1 2; do bash -c 'ao spawn --name x'; done",
+            "for i in 1 2; do eval 'ao spawn --name x'; done",
+            "for i in 1 2; do bash <<'EOF'\nao spawn --name x\nEOF\ndone",
+            "bash -c 'for i in 1 2; do ao spawn --name x; done'",
+        )
+
+    def test_a_function_that_runs_once(self):
+        self.found(
+            "run() { ao spawn --name x; }; run",
+            "function run { ao spawn --name x; }\nrun a b > log",
+            "run() { { ls; }; ao spawn --name x; }; if ls; then id=$(run); fi",
+            "run() { bash -c 'ao spawn --name x'; }; run",
+            "for i in 1 2; do run() { ao spawn --name x; }; done; run",
+            "say() { echo $1; }; say a; ao spawn --name x; say b",
+            "function say { echo $1; }; say a; ao spawn --name x; say b",
+        )
+
+    def test_a_function_that_may_run_more_than_once(self):
+        self.repeated(
+            "run() { ao spawn --name x; }; run; run",
+            "function run { ao spawn --name x; }; run; run",
+            "run() { { ls; }; ao spawn --name x; }; run; run",
+            "run() (ao spawn --name x); run; run",
+            "run() if ls; then ao spawn --name x; fi; run; run",
+            "run() { ao spawn --name x; }; for i in 1 2; do run; done",
+            "run() { for i in 1 2; do ao spawn --name x; done; }; run",
+            "run() { ao spawn --name x || run; }; run",
+            "run() { ao spawn --name x; }; again() { run; }; again; again",
+            "run() { ao spawn --name x; }; run; eval 'run; run'",
+            "run() { ao spawn --name x; }; trap run EXIT",
+            "run() { ao spawn --name x; }; all=(run); ${all[0]}; ${all[0]}",
+        )
+
+    def test_a_program_that_may_run_it_more_than_once(self):
+        self.repeated(
+            "parallel ao spawn --name x ::: 1 2",
+            "watch nice ao spawn --name x",
+            "nice watch ao spawn --name x",
+            "alias again='retry 3'; again ao spawn --name x",
+        )
+
+
 class BrokenTextTests(Table):
     def test_a_start_in_text_that_cannot_be_followed(self):
-        unclear = Start("worker", unreadable=("command",))
+        unclear = unfollowed()
         self.check(
             ("ao spawn --name 'x", unclear),
             ('ao spawn --project p --prompt "Fix it', unclear),
@@ -990,13 +1096,13 @@ class BrokenTextTests(Table):
             ("~/bin/ao \\\n  spawn 'x", unclear),
             ("'ao' spawn 'x", unclear),
             ("ls 'x; ao status; ao ao spawn", unclear),
-            ("ao session switch p-1 'codex", Start("switch", unreadable=("command",))),
-            ("ao orchestrator spawn 'x", Start("orchestrator", unreadable=("command",))),
-            ("ao call session.fork --input '{", Start("fork", unreadable=("command",))),
+            ("ao session switch p-1 'codex", unfollowed("switch")),
+            ("ao orchestrator spawn 'x", unfollowed("orchestrator")),
+            ("ao call session.fork --input '{", unfollowed("fork")),
         )
 
     def test_a_start_before_the_place_that_cannot_be_followed(self):
-        unclear = Start("worker", unreadable=("command",))
+        unclear = unfollowed()
         self.check(
             ("ao --project p spawn --model m\necho 'x", unclear),
             ("$AO spawn --project p; ao -p p spawn; ls )", unclear),
@@ -1004,9 +1110,9 @@ class BrokenTextTests(Table):
             ("bash <<'EOF'\nao --project p spawn\necho 'x\nEOF", unclear),
             (
                 "ao session --project p switch p-1 codex\necho 'x",
-                Start("switch", unreadable=("command",)),
+                unfollowed("switch"),
             ),
-            ("ao review trigger; ao spawn 'x", Start("review", unreadable=("command",)), unclear),
+            ("ao review trigger; ao spawn 'x", unfollowed("review"), unclear),
         )
 
     def test_text_that_cannot_be_followed_and_names_no_start(self):
@@ -1029,19 +1135,21 @@ class BrokenTextTests(Table):
             ("ao spawn --name x; bash -c 'ls )'", named("x")),
             (
                 "bash -c 'ao session fork \"'; ao spawn --name x",
-                Start("fork", unreadable=("command",)),
+                unfollowed("fork"),
                 named("x"),
             ),
         )
 
     def test_nesting_too_deep_to_follow(self):
-        unclear = Start("worker", unreadable=("command",))
         self.check(
             ("(" * 50_000,),
-            ("$(" * 50_000 + "ao spawn", unclear),
-            ('"$(' * 50_000 + "ao spawn", unclear),
-            ("eval " * 500 + "ao spawn", unclear),
-            ("ao call session.spawn --input '" + '{"a":' * 50_000 + "'", unclear),
+            ("$(" * 50_000 + "ao spawn", unfollowed()),
+            ('"$(' * 50_000 + "ao spawn", unfollowed()),
+            ("eval " * 500 + "ao spawn", unfollowed()),
+            (
+                "ao call session.spawn --input '" + '{"a":' * 50_000 + "'",
+                Start("worker", unreadable=("command",)),
+            ),
         )
 
     def test_a_null_character_is_dropped_as_the_shell_does(self):
@@ -1054,13 +1162,17 @@ class LongTextTests(Table):
         self.found(
             "env " * 100_000 + "ao spawn --name x",
             "! " * 200_000 + "ao spawn --name x",
+            "{ " * 100_000 + "ao spawn --name x",
             "A=1 " * 100_000 + "ao spawn --name x",
-            "$A " * 100_000 + "ao spawn --name x",
             "a=ls; " + "$a " * 100_000 + "\nao spawn --name x",
             "a=1; " * 2_000 + "$a; " * 2_000 + "ao spawn --name x",
         )
+        self.repeated(
+            "$A " * 100_000 + "ao spawn --name x",
+            "while " * 100_000 + "ao spawn --name x",
+        )
         self.check(
-            ("eval " * 50_000 + "ao spawn", Start("worker", unreadable=("command",))),
+            ("eval " * 50_000 + "ao spawn", unfollowed()),
             ("ao " + "$A " * 100_000 + "spawn", Start("worker", unreadable=("command",))),
         )
         self.assertLess(time.process_time() - start, 15)
@@ -1069,7 +1181,7 @@ class LongTextTests(Table):
         self.check(
             (
                 "a=ls; " + "$a; " * 20_000 + "start='ao spawn'; $start",
-                Start("worker", unreadable=("command",)),
+                unfollowed(),
             ),
             ("a=ls; " + "$a; " * 20_000,),
         )

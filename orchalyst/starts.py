@@ -7,14 +7,17 @@ The text is only read, never run or judged. A value that only the shell can fill
 "$MODEL", is listed in `unreadable` and keeps its readable beginning. The whole "command" is
 unreadable when a variable holds a part of it, or when the text around it cannot be followed.
 Starts made by other programs, by script files or over ssh are not seen.
+
+`repeats` marks a start that may run more than once: in a loop, in a function unless that is called
+just once, and behind xargs or any other program that may run it again.
 """
 
 import json
 import re
 import shlex
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Container, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import dropwhile, takewhile
 
@@ -33,6 +36,7 @@ class Start:
     host: str = ""
     unreadable: tuple[str, ...] = ()  # fields whose value is not written out
     standalone: bool = False  # a worker that belongs to no project
+    repeats: bool = False  # whether it may run more than once
 
 
 _FIELDS = ("project", "session", "agent", "model", "effort", "approval", "name", "host")
@@ -175,9 +179,13 @@ _RUNNERS = {
 }
 # The runners that take a script as one word, which may begin with an assignment.
 _SCRIPT_RUNNERS = {"flock", "script", "su", "trap", "watch"}
+_ONCE = _RUNNERS.keys() - {"trap", "watch", "xargs"}  # those that run it a single time
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc", "time"}
 _SHELLS = {"bash", "dash", "ksh", "sh", "zsh"}
 _STARTERS = _SHELLS | _PROGRAMS.keys() | {"eval"}
+# The words that open a block of commands, and the one that closes it.
+_BLOCKS = {"{": "}", "case": "esac", **dict.fromkeys(("for", "select", "until", "while"), "done")}
+_LOOP = "a loop"  # stands where the name of a function can stand, which has no space
 _SHELL_VALUE = re.compile(r"[-+]\w*[oO]|--(?:rcfile|init-file)")
 
 _ASSIGNMENT = re.compile(r"(\w+)(?:\[[^]]*\])?\+?=")
@@ -192,6 +200,7 @@ _BACKTICKS = re.compile(r"`([^`\\]*(?:\\.[^`\\]*)*)`", re.S)
 _VARIABLE = re.compile(r"\$(\w+|[@*#?!$-])", re.A)
 _LIST = re.compile(r"(!?)(?:[@*]|(\w+)\[[@*]\])")
 _ITEM = re.compile(r"(\w+)(?:\[[^]]*\])?")
+_NAME = re.compile(r"[\w-]+")
 _JSON_PART = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|\0[^\0]*\0', re.S)
 _MENTION = re.compile(r"""(?<![\w.-])ao(?:\.exe)?['"]?(?=((?:(?:[ \t]|\\\n)+[\w.-]+){1,2}))""")
 
@@ -238,7 +247,7 @@ class _Reader:
         except (_Unclear, RecursionError):
             pass  # the shell still runs what stands before that place
         try:
-            starts = self.starts(commands, tail)
+            starts = self.starts(commands, tail, text)
         except RecursionError:
             clear = False
         if clear and self.left >= 0:
@@ -247,7 +256,9 @@ class _Reader:
             starts += self.ao(_Command(["ao", *words.replace("\\\n", " ").split()]), 0)
         return _one_per_kind(starts)
 
-    def starts(self, commands: "list[_Command]", tail: "_Command | None") -> list[Start]:
+    def starts(
+        self, commands: "list[_Command]", tail: "_Command | None", text: str
+    ) -> list[Start]:
         if tail:
             last = commands.pop() if commands else _Command([])
             tail.words[:0] = last.words
@@ -259,7 +270,14 @@ class _Reader:
                 self.functions.update(command.words[1:2])
         for command in commands:
             self.learn(command)
-        return [start for command in commands for start in self.command(command)]
+        once = _run_once(commands, text)
+        starts: list[Start] = []
+        for command in commands:
+            found = self.command(command)
+            if command.within and command.within not in once:
+                found = [replace(start, repeats=True) for start in found]
+            starts += found
+        return starts
 
     def learn(self, command: "_Command") -> None:
         """Note what a command gives to variables, arrays, aliases and functions."""
@@ -361,6 +379,8 @@ class _Reader:
                 own = -1
             else:
                 runner, own = "", -1
+            if program not in _ONCE:
+                command.within = _LOOP  # it may run what follows more than once
         return self.follow(words, held, command)
 
     def may_be_ao(self, mark: str) -> bool:
@@ -548,6 +568,7 @@ def _start(
         **{field: values[field].split("\0")[0] for field in fields if field in values},
         unreadable=("command",) if unclear else hidden,
         standalone=standalone,
+        repeats=False,  # what stands around it decides that later
     )
     return [start]
 
@@ -555,7 +576,15 @@ def _start(
 def _one_per_kind(starts: list[Start]) -> list[Start]:
     """One start for each kind among these, with nothing else about it known."""
     kinds = dict.fromkeys(start.kind for start in starts)
-    return [Start(kind, unreadable=("command",)) for kind in kinds]
+    return [Start(kind, unreadable=("command",), repeats=True) for kind in kinds]
+
+
+def _run_once(commands: "list[_Command]", text: str) -> set[str]:
+    """The functions that nothing names but one call, outside of any loop or function."""
+    names = Counter(_NAME.findall(text))
+    calls = [command.words for command in commands if not command.within and not command.array]
+    called = (next(dropwhile(_KEYWORDS.__contains__, words), "") for words in calls)
+    return {name for name in called if names[name] == 2}  # the definition has it too
 
 
 class _Unclear(Exception):
@@ -573,13 +602,16 @@ class _Command:
     source: "_Command | None" = None  # what is piped into it
     redirected: bool = False  # its output goes to a file
     array: str = ""  # the array that gets these words, which are no command then
+    within: str = ""  # the function whose body it is in, or _LOOP
 
 
 class _Shell:
     """Split shell text into its commands, with those nested in its words before them."""
 
-    def __init__(self, text: str, found: list[_Command]) -> None:
+    def __init__(self, text: str, found: list[_Command], within: str = "") -> None:
         self.text, self.at, self.found = text, 0, found
+        self.within = within  # the function around this place, or _LOOP
+        self.blocks: list[tuple[str, str]] = []  # what ends each open block, and what is around it
         self.substituted = False  # whether it reads the commands of a "$(...)" or "<(...)"
         self.heredocs: list[tuple[_Command, str, bool]] = []
 
@@ -607,8 +639,9 @@ class _Shell:
 
     def commands(self, end: str = "", array: str = "") -> list[_Command]:
         """Read commands up to `end`, or to the end of the text. Gives those outside of words."""
-        command, cases = _Command([], array=array), 0
+        command, cases, first = _Command([], array=array), 0, True
         commands: list[_Command] = []
+        outside, self.blocks = (self.within, self.blocks), []
         while True:
             self.take(_GAP)
             if redirection := self.take(_REDIRECTION):
@@ -618,7 +651,10 @@ class _Shell:
             if char and char not in "\n;&|()":
                 words = command.words
                 word = self.span(_WORD_END)
+                first = not words or first and words[-1] in _KEYWORDS
                 words.append(_Quoted(word) if char == '"' else word)
+                if first and not array:  # nothing but keywords stands before it
+                    self.block(word)
                 if words[-3::2] == ["case", "in"] and _KEYWORDS.issuperset(words[-4:-3]):
                     command, cases = _Command([]), cases + 1
                 elif cases and words == ["esac"]:
@@ -626,7 +662,8 @@ class _Shell:
                 elif word == "function" and _KEYWORDS.issuperset(words[:-1]):
                     words[:-1] = []
                 elif words[0] == "function" and word == "{":
-                    self.found.append(command)
+                    self.add(command)
+                    self.block(word)
                     command = _Command([])
                 continue
             self.at += 1
@@ -638,7 +675,7 @@ class _Shell:
             if char == "\n" and (array or case):
                 continue
             if words:
-                self.found.append(command)
+                self.add(command)
                 commands.append(command)
             if char == "|":
                 command = _Command([], source=command)
@@ -650,9 +687,29 @@ class _Shell:
                 if not self.arithmetic():
                     commands += self.commands(")")
             elif char == end and not cases:
+                self.within, self.blocks = outside
                 return commands
             elif not char or char == ")" and not cases:
                 raise _Unclear
+
+    def add(self, command: _Command) -> None:
+        command.within = self.within
+        self.found.append(command)
+        if command.words[0] == "function":  # what follows is its body
+            self.blocks.append(("{", self.within))
+            self.within = "".join(command.words[1:2])
+
+    def block(self, word: str) -> None:
+        """Note where a loop, a function or another block begins or ends, if this word does that."""
+        around = self.within
+        if self.blocks and self.blocks[-1][0] == word:
+            around = self.blocks.pop()[1]
+        if end := _BLOCKS.get(word):
+            self.blocks.append((end, around))
+            if end == "done":
+                self.within = _LOOP
+        else:
+            self.within = around
 
     def redirect(self, command: _Command, redirection: re.Match[str]) -> None:
         self.take(_GAP)
@@ -690,7 +747,7 @@ class _Shell:
             if indented:
                 body = re.sub(r"^\t+", "", body, flags=re.M)
             if word == delimiter:  # without quotes, the shell expands the body
-                body = _Shell(body, self.found).span("", quoted=True)
+                body = _Shell(body, self.found, command.within).span("", quoted=True)
             command.stdin = body
         self.heredocs.clear()
 
@@ -700,7 +757,7 @@ class _Shell:
         if not end or not self.text.startswith(")", end):
             return False
         self.at = end + 1
-        _Shell(self.text[start:end], self.found).span("", quoted=True)
+        _Shell(self.text[start:end], self.found, self.within).span("", quoted=True)
         return True
 
     @cached_property
@@ -743,7 +800,7 @@ class _Shell:
                 parts.append(self.expansion(quoted, whole))
             elif char == "`":
                 script = re.sub(r"\\([$`\\])", r"\1", self.need(_BACKTICKS))
-                _Shell(script, self.found).commands()
+                _Shell(script, self.found, self.within).commands()
                 parts.append(_HIDDEN)
             elif char == "'" and not quoted:
                 parts.append(self.need(_SINGLE_QUOTED))

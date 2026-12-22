@@ -21,6 +21,7 @@ _APPROVALS: dict[str | None, int] = {"default": 0, "accept-edits": 1, "auto": 2}
 _NEW = ("worker", "orchestrator")  # starts that take what they leave out from the saved defaults
 _WRITE_OUT = "Write every value out in the command itself."
 _ONE_START = " A one-time exception covers one start, not an automation, since its runs repeat."
+_ONE_COMMAND = "A one-time exception covers one start. Write this start as a single command."
 _LEADS = {
     "worker": "Use ",
     "orchestrator": "Use ",
@@ -71,8 +72,8 @@ def judge(
 ) -> Verdict:
     """Say whether a start may go ahead and, if not, what to run instead.
 
-    An exception covers one start, so mark it used before judging the next one. It never covers an
-    automation, whose runs repeat.
+    An exception covers one start, so mark it used before judging the next one. It never covers a
+    start that may repeat, nor an automation, whose runs repeat.
     """
     # No setting limits a review. Another machine has its own, a worker without a project none.
     elsewhere = start.host and "host" not in start.unreadable
@@ -106,9 +107,12 @@ def judge(
     asked |= given
 
     choices = _choices(applied, saved, role, name)
-    excepted, note = _excepted(applied, exceptions, choices[0].approval), ""
+    excepted, note, instead = _excepted(applied, exceptions, choices[0].approval), "", ""
     if start.kind == "automation":
         note = _ONE_START if any(choice.fits(asked) for choice in excepted) else ""
+        excepted = []
+    elif start.repeats:
+        instead = _ONE_COMMAND if any(choice.permits(asked) for choice in excepted) else ""
         excepted = []
     for choice in choices + excepted:
         if choice.permits(asked):
@@ -121,7 +125,7 @@ def judge(
         problem += f' Only a worker whose name starts with "{REVIEW}", written out, may use that.'
     if "effort" in asked:
         fitting = [replace(choice, efforts=(asked["effort"],)) for choice in fitting]
-    instead = _instead(start.kind, role, asked, fitting or choices, applied, saved)
+    instead = instead or _instead(start.kind, role, asked, fitting or choices, applied, saved)
     settings = f"The orchalyst settings for {applied['project']}"
     return Verdict(False, f"{settings} do not allow this {start.kind}: {problem} {instead}")
 
