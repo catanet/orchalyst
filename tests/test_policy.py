@@ -642,6 +642,16 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(notes(chosen("worker")), [start + " --orchestrator --approval keep"])
         self.assertEqual(notes(chosen("worker", "orchestrator")), [])
 
+    def test_the_bypass_note_has_no_command_for_a_project_id_that_needs_quoting(self):
+        """Pasted into a shell, the command for `x;id` would run `id`. Setup refuses it anyway."""
+        self.h.p["id"] = "x;id"
+        self.config["worker"]["agentConfig"]["permissions"] = "accept-edits"
+        report = op.inspect_project(self.h, self.h.project("x;id"), self.m, [], BUILT_IN)
+        self.assertEqual(
+            [note for note in report["notes"] if "Bypass" in note],
+            ["Bypass permissions lets agents act without asking you. It is orchalyst's built-in default."],
+        )
+
     def test_an_approval_for_the_whole_project_counts_for_a_role_without_its_own(self):
         for role in op.ROLES:
             del self.config[role]["agentConfig"]["permissions"]
@@ -939,6 +949,7 @@ class SavedSettingsTests(unittest.TestCase):
         models, notes = offered("opus", "sonnet", "haiku")
         s = settings.resolve(settings.load(op.ROOT), "p")
         self.h.p["config"] = op.proposed(self.h.project("p"), models, "adaptive", s)
+        settings.save_applied(op.ROOT, "p", op.applied_record(self.h.p, s, models, "adaptive"))
         self.h.live.update(model="claude-opus-5-5", effort="xhigh")
         with patch.object(self.h, "catalog", return_value=(models, notes)):
             lines = self.check().splitlines()
