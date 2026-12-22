@@ -34,7 +34,7 @@ Installing 1.1 changes no project. `check` shows `REVIEW` for every project that
 - **Effort.** The coordinator's default is xHigh instead of High, and a live coordinator must match its configured effort exactly. High, xHigh and Max all passed before.
 - **Precedence.** The managed instructions put these settings above `CLAUDE.md`, `AGENTS.md` and other project files on agent, model, effort and approval.
 - **Policy version.** The managed rules are now `1.1`.
-- **Backups.** They cover the reviewer too, seven settings instead of six. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
+- **Backups.** They cover the reviewer too, seven settings instead of six, unless the project lists several reviewers. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
 - **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference there is a note instead of a flag.
 - **Missing models.** `check` flags an agent or model family that the catalog lacks only when your settings can use it, and notes it otherwise.
 - **Bundled libraries.** markdown-it-py and mdurl, which the app never used, are no longer included.
