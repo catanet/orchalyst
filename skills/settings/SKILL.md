@@ -43,8 +43,8 @@ Offer up to four choices:
 | Workers: pick by task | `orchalyst setup PROJECT --by-task` |
 | Keep Opus X.Y | `orchalyst setup PROJECT --orchestrator --model claude-opus-X-Y`, which holds for every role |
 | Run yourself on Max | `orchalyst setup PROJECT --orchestrator --effort max` |
-| Later, or the question skipped | `orchalyst answer "$AO_PROJECT_ID" later`, then stop |
-| Don't manage this project | `orchalyst answer "$AO_PROJECT_ID" unmanaged`, then stop |
+| Later, or the question skipped | `orchalyst answer "$AO_PROJECT_ID" later`, then stop. For another project, just stop |
+| Don't manage this project | `orchalyst answer PROJECT unmanaged`, then stop |
 
 Options combine, and a role comes before its `--agent`, `--model`, `--effort` or `--approval`: `--only astra --orchestrator --effort max`. `orchalyst setup --help` lists them all.
 
