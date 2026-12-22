@@ -106,6 +106,7 @@ class OptionTests(unittest.TestCase):
                 Edit(roles={"reviewer": {"effort": "high"}}, reset=("worker",)),
             ),
             ("--reset --only opus", Edit(only="opus", reset=("all",))),
+            ("--worker --reset --only opus", Edit(only="opus", reset=("worker",))),
             ("--by-task --worker --reset", Edit(by_task=True, reset=("worker",))),
         ):
             with self.subTest(text=text):
@@ -144,8 +145,14 @@ class OptionTests(unittest.TestCase):
             # Without a role it clears every role, which a misplaced one must not do.
             ("--reset --worker --effort high", "--reset without a role"),
             ("--reset --worker --reset", "--reset without a role"),
-            ("--orchestrator --only opus --reset", "--reset without a role"),
-            ("--worker --effort high --by-task --reset", "--reset without a role"),
+            ("--only opus --reset", "--reset after --only needs its own role"),
+            ("--prefer astra --reset", "--reset after --prefer needs its own role"),
+            ("--by-task --reset", "--reset after --by-task needs its own role"),
+            ("--orchestrator --only opus --reset", "--reset after --only needs its own role"),
+            (
+                "--worker --effort high --by-task --reset",
+                "--reset after --by-task needs its own role",
+            ),
         ):
             with self.subTest(text=text):
                 with self.assertRaises(cli.UsageError) as refused:
@@ -190,7 +197,7 @@ class OptionTests(unittest.TestCase):
                 "--reviewer --reset --orchestrator --reset --by-task --worker --model astra",
             ),
             ("--reset", "--reset"),
-            ("--only opus --reset", "--reset --only opus"),
+            ("--reset --only opus", "--reset --only opus"),
             # A shell could take the brackets for a file name pattern.
             (
                 "--worker --agent claude-code --model 'claude-opus-5-6[1m]'",
