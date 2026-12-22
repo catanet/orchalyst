@@ -15,6 +15,7 @@ if [ "$1" = start ]; then
     esac
     case $input in
         *spawn* | *switch* | *fork* | *restore* | *start* | *call*) ;;
+        *automation* | *trigger* | *execute*) ;;
         *) exit 0 ;;
     esac
 fi

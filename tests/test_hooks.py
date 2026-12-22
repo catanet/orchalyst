@@ -167,6 +167,8 @@ class StartTests(StartCase):
         self.allow("ls", f"echo 'ao spawn {ASTRA}'", "ao spawn --help", "ao session ls", "")
         self.assertEqual(hooks.start({"tool_name": "Monitor", "tool_input": {"ws": {}}}), "")
         self.allow(f"ao spawn {ASTRA} --host demo", "ao session fork p-9 --host demo")
+        self.allow("ao project set-config p --agent-rules 'Never run ao spawn'")
+        self.allow("ao spawn --standalone " + ASTRA, "ao review trigger p-2 --model gpt-6.3-astra")
         self.assertEqual(self.h.reads, [])
 
     def test_only_in_a_session_orchestrator_started(self):
@@ -253,6 +255,7 @@ class StartTests(StartCase):
         commands = (
             "ao spawn --project q$X",
             "ao spawn --project q $ARGS",
+            "ao spawn --standalone $ARGS",
             "ao session fork q-$N",
             "ao spawn --name 'x",
             # The other machine could be this one.
@@ -265,6 +268,37 @@ class StartTests(StartCase):
         self.h.enroll("p")
         for command in commands:
             self.refuse(command, "cannot be read")
+
+    def test_a_change_and_a_start_need_two_commands(self):
+        """A start is judged before its command runs, so by what held before the change."""
+        self.h.enroll("p")
+        self.h.enroll("q")
+        for command in (
+            "ao project set-config p --model claude-haiku-4-5 && ao spawn",
+            "ao spawn; ao project set-config p --model claude-haiku-4-5",
+            'ao project set-config "$AO_PROJECT_ID" --permission auto; ao session fork p-1',
+            'ao project set-config p --permission auto; ao spawn --name "$NAME"',
+            'ao project set-config "$OTHER" --permission auto; ao spawn --project q',
+            "bash -c \"ao project set-config q 'x\"; ao spawn --project q",
+            "orchalyst setup p --only opus --apply && ao spawn " + OPUS,
+            "orchalyst restore p backup.json --apply && ao spawn",
+            f"orchalyst allow p {ASTRA} --reason x && ao spawn {ASTRA}",
+        ):
+            self.refuse(command, "two separate commands")
+        command = "ao project set-config q --permission auto && ao spawn --project q"
+        self.refuse(command, "apply to this worker", "may run in q")
+        self.allow(
+            "ao project set-config p --model claude-haiku-4-5",
+            "ao project set-config q --model claude-haiku-4-5 && ao spawn",
+            "ao project set-config p --host demo --model claude-haiku-4-5 && ao spawn",
+            "orchalyst setup p --only opus && ao spawn",  # only a preview
+            "orchalyst setup p --apply && ao spawn --standalone --agent codex",
+            "orchalyst setup p --apply && ao review trigger p-2",
+        )
+        reason = self.refuse("ao project set-config p --permission auto; ao spawn 'x", "be read")
+        self.assertNotIn("two separate commands", reason)
+        self.chat("r-1", "r")
+        self.allow("ao project set-config r --model claude-haiku-4-5 && ao spawn")
 
     def test_what_cannot_be_verified_is_refused_with_the_way_out(self):
         self.h.enroll()
@@ -354,6 +388,13 @@ class ExceptionTests(StartCase):
         self.permit(ASTRA, pid="q")
         self.refuse("ao spawn " + ASTRA)
         self.allow("ao spawn --project q " + ASTRA)
+
+    def test_an_exception_does_not_cover_an_automation(self):
+        """It would start such a worker again and again, where no hook sees it."""
+        self.permit(ASTRA)
+        create = "ao automation create " + ASTRA.replace("--agent", "--harness")
+        self.refuse(create, "settings for p", "this automation")
+        self.allow("ao spawn " + ASTRA)
 
     def test_an_agent_alias_names_the_same_agent(self):
         self.permit("--agent claude --model claude-fable-5 --effort max")

@@ -37,6 +37,10 @@ WAY_OUT = (
     "`claude plugin disable orchalyst@orchalyst`, then `/reload-plugins` in the chat."
 )
 ASK = "Load the orchalyst:settings skill to ask the user, once. Other work can go on meanwhile."
+SEPARATELY = (
+    "orchalyst cannot tell which settings apply to this {}: the same command changes what may run "
+    "in {}. Run the change and the start as two separate commands."
+)
 PASS_ON = (
     'Pass this on to your parent: "orchalyst says: {} I only relay, so please ask the user, once."'
 )
@@ -121,11 +125,13 @@ def refusals(items: list[Start], sid: str, here: str) -> list[str]:
     # Another machine has its own settings, so a start there is not checked. One that is not
     # written out could be this machine.
     items = [item for item in items if not item.host or "host" in item.unreadable]
-    if not items:
+    # No setting limits a review.
+    starts = [item for item in items if item.kind not in ("config", "review")]
+    if not starts:
         return []
     h, available, used, reasons = Host(START_LIMIT), exceptions("allow"), [], []
-    for item in items:
-        verdict = check(h, item, sid, here, available)
+    for item in starts:
+        verdict = check(h, item, sid, here, available, items)
         reasons.append(verdict.reason)
         # Each exception is for one start, also within one call.
         used += [e for e in available if e["id"] == verdict.exception]
@@ -135,7 +141,9 @@ def refusals(items: list[Start], sid: str, here: str) -> list[str]:
     return [reason for reason in reasons if reason]
 
 
-def check(h, item: Start, sid: str, here: str, available: list[dict]) -> Verdict:
+def check(
+    h, item: Start, sid: str, here: str, available: list[dict], items: list[Start]
+) -> Verdict:
     """Judge one start by the settings in force where it belongs. Without any, it is allowed."""
     pid = here
     try:
@@ -144,10 +152,19 @@ def check(h, item: Start, sid: str, here: str, available: list[dict]) -> Verdict
         applied = in_force(p) if p else None
         if not p or not applied:
             return Verdict(True)
+        # A start is judged before its command runs, so by what holds before a change in it.
+        if "command" not in item.unreadable and any(changes(x, pid, here) for x in items):
+            return Verdict(False, SEPARATELY.format(item.kind, pid))
         return judge(item, applied, defaults(p), session, available)
     except Exception as exc:
         reason = unverified(pid, exc)
         return Verdict(not reason, reason)
+
+
+def changes(item: Start, pid: str, here: str) -> bool:
+    """Whether a command could change what may run in this project."""
+    hidden = {"command", "project"}.intersection(item.unreadable)
+    return item.kind == "config" and (bool(hidden) or (item.project or here) == pid)
 
 
 def unverified(pid: str, exc: Exception) -> str:
@@ -161,6 +178,8 @@ def place(h, item: Start, sid: str, here: str) -> tuple[str, dict | None]:
     """The project whose settings decide on a start, and the session it acts on."""
     if {"command", "host", "project", "session"}.intersection(item.unreadable):
         return here, None
+    if item.standalone:
+        return "", None
     if item.kind in ("switch", "fork") or (item.kind == "subagent" and item.session):
         session = h.call("session.get", sessionId=item.session or sid)["session"]
         return session.get("projectId", ""), session  # A session can be outside any project.

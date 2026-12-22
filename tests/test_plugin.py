@@ -203,7 +203,7 @@ class LauncherTests(PluginCase):
     def test_every_start_reaches_orchalyst(self):
         self.install("exit 0")
         for command in (
-            *(f"ao {name}" for name in starts._COMMANDS),
+            *(f"ao {name}" for name, (kind, *_) in starts._COMMANDS.items() if kind != "config"),
             '"ao" spawn',
             "'/opt/bin/ao' spawn",
             "ao.exe spawn",

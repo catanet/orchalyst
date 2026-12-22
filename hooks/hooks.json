@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Bash|Monitor|mcp__(ao|orchestrator)__(session_spawn|session_switch|session_fork|subagent_start|call))$",
+        "matcher": "^(Bash|Monitor|mcp__(ao|orchestrator)__(session_spawn|session_switch|session_fork|subagent_start|automation_create|automation_update|review_trigger|call))$",
         "hooks": [
           {
             "type": "command",
