@@ -4,6 +4,8 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from functools import cache
+from modulefinder import ModuleFinder
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +16,14 @@ from scripts import vendor
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "orchalyst/vendor"
+
+
+@cache
+def importable():
+    """Every module the program can import, including from inside a function."""
+    finder = ModuleFinder([str(ROOT), str(VENDOR)], excludes=["rich.__main__"])  # Rich's own demo
+    finder.import_hook("orchalyst.cli")
+    return set(finder.modules)
 
 
 class VendorRefreshTests(unittest.TestCase):
@@ -115,6 +125,16 @@ class VendoredDependenciesTests(unittest.TestCase):
             with self.subTest(package=name):
                 licenses = (VENDOR / "LICENSES" / name).iterdir()
                 self.assertTrue(any(p.is_file() and p.stat().st_size for p in licenses))
+
+    def test_the_program_can_import_every_package(self):
+        used = {name.partition(".")[0] for name in importable()}
+        for entry in self.manifest:
+            with self.subTest(package=entry["name"]):
+                self.assertIn(entry["module"], used)
+
+    def test_nothing_imports_the_markdown_module_of_rich(self):
+        # It needs markdown-it-py, which is not shipped, so the app would stop at the import.
+        self.assertNotIn("rich.markdown", importable())
 
     def test_only_the_app_loads_vendored_dependencies(self):
         code = textwrap.dedent("""

@@ -36,6 +36,7 @@ Installing 1.1 changes no project. `check` shows `REVIEW` for every project that
 - **Policy version.** The managed rules are now `1.1`.
 - **Backups.** They cover the reviewer too, seven settings instead of six. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
 - **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference there is a note instead of a flag.
+- **Bundled libraries.** markdown-it-py and mdurl, which the app never used, are no longer included.
 
 ## 1.0.0 - 2026-12-21
 

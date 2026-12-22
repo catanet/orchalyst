@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from zipfile import ZipFile
 
+# Rich also requires markdown-it-py, but only for rich.markdown, which the app never imports.
 PACKAGES = (
     ("rich", "rich", "15.0.0", "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb"),
     (
@@ -29,13 +30,6 @@ PACKAGES = (
         "2.21.0",
         "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
     ),
-    (
-        "markdown-it-py",
-        "markdown_it",
-        "3.0.0",
-        "355216845c60bd96232cd8d8c40e8f9765cc86f46880e43a8fd22dc1a1a8cab1",
-    ),
-    ("mdurl", "mdurl", "0.1.2", "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8"),
 )
 
 
