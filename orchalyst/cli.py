@@ -10,7 +10,7 @@ from typing import NoReturn
 
 from . import __version__, core, settings
 from .core import FAMILIES, Issue, check, emit, inventory, setup, valid_project
-from .options import add_settings_options, read_change
+from .options import add_settings_options, read_change, write_change
 from .text import clean, print_line
 
 FAILURES = (Issue, OSError, ValueError, TypeError, KeyError, AttributeError)
@@ -130,12 +130,14 @@ def run(args_in):
             help="Also align the current idle Chat coordinator. Never force.",
         )
         s.add_argument(
-            "--apply", action="store_true", help="Save the previewed changes and verify."
+            "--apply", action="store_true",
+            help="Save what the same command previews without it, and verify.",
         )
         if name == "setup":
             s.description = (
                 "Set up one local project. Dry run by default. Settings options become this "
-                "project's own settings, and are saved only with --apply."
+                "project's own settings. A preview saves none of them, so give them again with "
+                "--apply."
             )
             add_settings_options(s)
     clear = sub.add_parser(
@@ -175,9 +177,17 @@ def run(args_in):
                 "Supply both --worker and --tier. Only specialist requires --requested-model."
             )
         return check(args)
-    if args.action == "setup":
-        args.change = read_change(command, args)
-    return setup(args)
+    if args.action != "setup":
+        return setup(args)
+    args.change = read_change(command, args)
+    status = setup(args)
+    if args.change and args.changed and not args.apply:
+        chat = " --align-idle" if args.align_idle else ""
+        print_line(
+            f"  To apply exactly this: orchalyst setup {args.project}{chat}",
+            write_change(args.change), "--apply",
+        )
+    return status
 
 
 def run_config(args, change: settings.Edit | None) -> int:

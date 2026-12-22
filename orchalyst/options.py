@@ -116,3 +116,22 @@ def read_change(parser: argparse.ArgumentParser, args) -> Edit | None:
     except Issue as exc:
         parser.error(str(exc).removeprefix("defaults."))
     return change
+
+
+def write_change(change: Edit) -> str:
+    """The options that read_change() turns into this change, ready for a shell."""
+    words = []
+    for role in change.reset:
+        words += ["--reset"] if role == "all" else [f"--{role}", "--reset"]
+    if change.only:
+        words += ["--only", change.only]
+    if change.prefer:
+        words += ["--prefer", change.prefer]
+    if change.by_task:
+        words.append("--by-task")
+    for role, fields in change.roles.items():
+        words.append(f"--{role}")
+        for name, value in fields.items():
+            words += [f"--{name}", value]
+    # Only a model can need quotes, for its brackets. Double ones work in cmd too.
+    return " ".join(f'"{word}"' if "[" in word else word for word in words)

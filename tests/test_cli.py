@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -437,7 +438,10 @@ class CliTests(CliCase):
             ("check", ("AO_PROJECT_ID", "Worker session", "tier", "specialist", "JSON")),
             ("inventory", ("current host", "SSH", "JSON", "review")),
             ("config", ("all projects", "save a change at once", "--worker --agent codex", "JSON")),
-            ("setup", ("Project ID", "idle", "Save", "--worker --agent codex")),
+            (
+                "setup",
+                ("Project ID", "idle", "Save", "--worker --agent codex", "again with --apply"),
+            ),
             ("restore", ("Project ID", "backup file", "idle", "Save")),
         ):
             with self.subTest(action=action):
@@ -1307,6 +1311,38 @@ class ConfigTests(CliCase):
         self.assertEqual(worker["agent"], "claude-code")
         self.assertEqual(worker["agentConfig"]["model"], "claude-opus-5-5")
         self.assertEqual(worker["agentConfig"]["effort"], "high")
+
+    def test_a_preview_with_options_ends_with_the_command_that_applies_it(self):
+        off = "--worker --approval default --orchestrator --approval default"
+        for options in (off, f"--align-idle {off}"):
+            with self.subTest(options=options):
+                out, _ = self.invoke(0, "setup", "p", *options.split())
+                self.assertEqual(
+                    out.splitlines()[-1],
+                    f"  To apply exactly this: orchalyst setup p {options} --apply",
+                )
+        out, _ = self.invoke(0, *shlex.split(out.rpartition(": orchalyst ")[2]))
+        self.assertNotIn("To apply", out)
+        state = json.loads(self.file.read_bytes())
+        for role in ("worker", "orchestrator"):
+            self.assertEqual(core.approval(state["projects"]["p"]["config"], role), "default")
+        self.assertEqual(state["sessions"][0]["effort"], "xhigh")
+        # The project now has these settings, so there is nothing left to apply.
+        for args in (off.split(), ()):
+            self.assertNotIn("To apply", self.invoke(0, "setup", "p", *args)[0])
+        # Pinning the value it already has is a change that --apply alone would miss.
+        out, _ = self.invoke(0, "setup", "p", "--reviewer", "--effort", "max")
+        self.assertIn("setup p --reviewer --effort max --apply", out.splitlines()[-1])
+
+    def test_a_preview_that_defers_the_chat_still_says_how_to_apply_the_rest(self):
+        self.state["sessions"][0]["status"] = "working"
+        self.save()
+        out, _ = self.invoke(1, "setup", "p", "--only", "Opus", "--align-idle")
+        self.assertIn("deferred", out)
+        self.assertEqual(
+            out.splitlines()[-1],
+            "  To apply exactly this: orchalyst setup p --align-idle --only Opus --apply",
+        )
 
     def test_only_config_and_setup_take_the_settings_options(self):
         for command in (
