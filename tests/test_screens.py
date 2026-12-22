@@ -405,7 +405,9 @@ class DetailTests(unittest.TestCase):
         ])
 
     def test_details_do_not_guess_the_settings_of_another_host(self):
-        lines = screens.detail("wsl:demo", self.inspected(EMPTY), False).lines
+        remote = self.inspected(EMPTY)
+        del remote["settings"]  # The engine leaves out what it cannot read from here.
+        lines = screens.detail("wsl:demo", remote, False).lines
         start = lines.index(("ORCHALYST SETTINGS", "accent"))
         self.assertEqual(lines[start + 1 : lines.index(("ACTIVE COORDINATORS", "accent"))], [
             ("This host keeps its own settings. Run orchalyst there to see them.", "muted"),
