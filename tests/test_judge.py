@@ -73,6 +73,9 @@ def retries(start, reason):
     if start.kind in ("worker", "automation") and "Only a worker whose name" in reason:
         hidden = tuple(field for field in start.unreadable if field != "name")
         yield replace(start, name="Review: it", unreadable=hidden)
+    if "Write this start as a single command." in reason:
+        start = replace(start, repeats=False)
+        yield start
     if start.kind in ("switch", "fork") and "Start a" in reason:
         start = Start("worker")
     bare = replace(start, agent="", model="", effort="", approval="", unreadable=())
@@ -588,6 +591,33 @@ class JudgeTests(unittest.TestCase):
         self.use(applied(), exceptions=[{**SOL_ONCE, "effort": "high"}])
         self.allow("ao spawn --agent codex --model gpt-6.2-sol --effort high")
 
+    def test_an_exception_does_not_cover_a_start_that_may_repeat(self):
+        self.use(applied(**ONLY_OPUS), running("codex gpt-6.2-sol max"))
+        for command in (
+            f"for i in 1 2; do ao spawn {SOL}; done",
+            f"ls | xargs -n1 ao spawn --kind orchestrator {SOL} --prompt",
+            "for i in 1 2; do ao session switch p-7 --force; done",
+            "for i in 1 2; do ao session fork p-7; done",
+        ):
+            start = the_start(command)
+            self.exceptions = []
+            plain = self.judge(start).reason
+            for change in ({"project": "q"}, {"effort": "high"}, {"expires": 0}, {"used": True}):
+                self.exceptions = [{**SOL_ONCE, **change}]
+                self.assertEqual(self.judge(start).reason, plain)
+            self.exceptions = [SOL_ONCE]
+            self.refuse(command)
+            self.assertEqual(
+                self.judge(start).reason,
+                f"The orchalyst settings for p do not allow this {start.kind}: codex / gpt-6.2-sol "
+                "/ max. A one-time exception covers one start. Write this start as a single "
+                "command.",
+            )
+        # What the settings allow may repeat, and an automation has a reason of its own.
+        self.allow(f"for i in 1 2; do ao spawn {OPUS}; done")
+        create = "ao automation create --harness codex --model gpt-6.2-sol --effort max"
+        self.refuse(f"for i in 1 2; do {create}; done", "not an automation, since its runs repeat.")
+
     def test_an_exception_does_not_excuse_a_looser_approval(self):
         # Two of them allow two starts. A refusal still names their values once.
         twice = [SOL_ONCE, {**SOL_ONCE, "id": "e2"}]
@@ -599,6 +629,9 @@ class JudgeTests(unittest.TestCase):
             f"ao spawn {SOL} --permission bypass-permissions",
             "Use --agent codex --model gpt-6.2-sol --permission auto --effort max.",
         )
+        # A single command would not pass here either.
+        loop = the_start(f"for i in 1 2; do ao spawn {SOL} --permission bypass-permissions; done")
+        self.assertNotIn("single command", self.judge(loop).reason)
 
     def test_a_refusal_has_one_line_per_tier(self):
         self.use(applied(pid="q"))
