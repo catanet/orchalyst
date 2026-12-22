@@ -958,7 +958,9 @@ class OverrideTests(Case):
             (Edit(reset=("all",)), None, "override with the same values"),
         ):
             with self.subTest(line=line):
-                self.assertIn(line, self.preview(change=change))
+                # The override explains the new record too, so that has no line of its own.
+                shown = self.preview(change=change)
+                self.assertEqual(shown[-2:], [line, "no changes to the project"])
                 self.assertNotEqual(self.saved(), layer)
                 self.args.change = change
                 with patch.object(self.h, "cli") as switch:
@@ -1017,22 +1019,85 @@ class AppliedRecordTests(Case):
         with patch.object(settings, "save_applied") as save:
             self.assertEqual(core.setup(self.args), 0)
         save.assert_not_called()
-        for held in (None, {key: value for key, value in first.items() if key != "profile"}):
-            settings.save_applied(core.ROOT, "p", held)
-            self.args.apply, self.args.preview_id = False, None
-            core.setup(self.args)
-            self.assertEqual(self.record(), held)
-            self.args.apply = True
-            self.assertEqual(core.setup(self.args), 0)
-            self.assertEqual(self.record(), first)
         # A new Sonnet changes what workers may use, though not the project's own settings.
         models = catalog()
         models["sonnet"] = models["claude-sonnet-5-6"] = {**models["sonnet"], "id": "claude-sonnet-5-6"}
-        self.args.preview_id = None
-        with patch.object(self.h, "catalog", return_value=(models, [])):
-            self.assertEqual(core.setup(self.args), 0)
-        self.assertEqual(self.record()["choices"]["standard"][1][1], "claude-sonnet-5-6")
+        used = "claude-haiku-5-5, claude-opus-5-5, claude-sonnet-5-{}, gpt-6.1-terra, gpt-6.2-sol, gpt-6.3-astra"
+        for held, offered, line in (
+            (None, catalog(), "added"),
+            ({**first, "profile": "inherit"}, catalog(), "profile inherit -> adaptive"),
+            ({**first, "rootHash": "0" * 64}, catalog(), "updated"),
+            (first, models, f"worker models {used.format(5)} -> {used.format(6)}"),
+        ):
+            settings.save_applied(core.ROOT, "p", held)
+            shown = ["  applied record " + line, "  no changes to the project"]
+            with self.subTest(line), patch.object(self.h, "catalog", return_value=(offered, [])):
+                # The preview says what an apply would do, so the app offers one.
+                self.args.preview_id = None
+                for self.args.apply in (False, True):
+                    self.assertEqual(self.record(), held)
+                    self.output.truncate(self.output.seek(0))
+                    self.assertEqual(core.setup(self.args), 0)
+                    self.assertEqual(self.output.getvalue().splitlines()[-2:], shown)
+                    self.assertTrue(self.args.changed)
+                self.args.apply, self.args.preview_id = False, None
+                self.assertEqual(core.setup(self.args), 0)
+                self.assertEqual(self.output.getvalue().splitlines()[-1], "  no settings changes")
+                self.assertFalse(self.args.changed)
+            standard = [model for _, model, _ in self.record()["choices"]["standard"]]
+            self.assertEqual(standard, [offered["sol"]["id"], offered["sonnet"]["id"]])
         self.assertEqual(len(list(core.ROOT.glob("backups/*"))), backups)
+
+    def flags(self, external=False):
+        """What check and inventory flag, which has to be the same."""
+        args = argparse.Namespace(
+            project="p", worker=None, tier=None, requested_model=None, reviews=False, json=True
+        )
+        self.output.truncate(self.output.seek(0))
+        with (
+            patch.object(self.h, "external", external),
+            patch.object(self.h, "get", return_value={"projects": [{"id": "p"}]}),
+            patch.object(self.h, "sessions", return_value=[self.h.live]),
+        ):
+            code = core.check(args)
+            listed = core.inventory_host(self.h)["projects"][0]["issues"]
+        issues = json.loads(self.output.getvalue())["issues"]
+        self.assertEqual((listed, code), (issues, int(bool(issues))))
+        return issues
+
+    def test_check_and_inventory_flag_a_record_that_setup_has_to_write_again(self):
+        self.assertEqual(core.setup(self.args), 0)
+        first, file = self.record(), settings.applied_file(core.ROOT, "p")
+        ready = self.h.project("p")
+        rules = ready["config"]["orchestratorRules"]
+        old, mine = rules.replace(" 1.1 / ", " 1.0 / "), "Keep this."
+        name = "The record of the applied settings is "
+        damaged = f"{name}damaged. Remove {file}, then run setup again."
+        unmanaged = ["Unmanaged. Run setup for this project."]
+        for case, held, change, issues, elsewhere in (
+            ("as setup left it", first, {}, [], []),
+            ("missing", None, {}, [name + "missing. Run setup again."], []),
+            ("moved", first, {"path": "/new"}, [name + "for another folder. Run setup again."], []),
+            ("not JSON", "{", {}, [damaged], []),
+            ("values setup never writes", {**first, "targets": {}}, {}, [damaged], []),
+            # Rules of another version, or none, are flagged as such, and setup replaces both.
+            ("older rules", None, {"rules": old}, ["Managed rules differ. Review setup."], []),
+            ("no rules", "{", {"rules": mine}, unmanaged, unmanaged),
+        ):
+            self.h.p = copy.deepcopy(ready)
+            self.h.p["path"] = change.get("path", ready["path"])
+            self.h.p["config"]["orchestratorRules"] = change.get("rules", rules)
+            file.unlink(missing_ok=True)
+            if held is not None:
+                file.write_text(held if isinstance(held, str) else json.dumps(held))
+            with self.subTest(case):
+                self.assertEqual(self.flags(), issues)
+                self.assertEqual(self.flags(external=True), elsewhere)  # It keeps its own records.
+                # Following the advice settles it.
+                if damaged in issues or held == "{":
+                    file.unlink()
+                self.assertEqual(core.setup(self.args), 0)
+                self.assertEqual(self.flags(), [])
 
     def test_settings_saved_without_the_chat_are_recorded(self):
         def busy(*args):
@@ -1245,7 +1310,8 @@ class EmptyProjectTests(unittest.TestCase):
         self.addCleanup(stack.close)
         self.file = stack.enter_context(temp_env()) / "fake-ao.json"
         self.output = stack.enter_context(redirect_stdout(io.StringIO()))
-        fields = {k: {} for k in (*self.SECTIONS, *core.MANAGED, "autoInjectCI", "defaultBranch")}
+        schema = Fixture().get()
+        schema["body"]["properties"]["baseRevision"] = {}
         models = {agent: [] for agent in core.AGENTS.values()}
         for model in {m["id"]: m for m in catalog().values()}.values():
             models[model["agent"]].append(model)
@@ -1253,7 +1319,7 @@ class EmptyProjectTests(unittest.TestCase):
             "projects": {"p": {"id": "p", "path": "/p", "config": {}, "configRevision": "0"}},
             "sessions": [],
             "models": models,
-            "schema": {"body": {"properties": {"config": {"properties": fields}, "baseRevision": {}}}},
+            "schema": schema,
         })
 
     def save(self, state):

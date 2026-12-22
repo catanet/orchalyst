@@ -1618,7 +1618,7 @@ class ConfigTests(CliCase):
         self.assertIn("  worker approval bypass-permissions -> default", out.splitlines())
         self.invoke(0, *keep[1].split())
         out, _ = self.invoke(0, "setup", "p")
-        self.assertNotIn(" approval ", out)
+        self.assertIn("  no changes to the project", out.splitlines())
 
     def test_setup_previews_then_saves_the_same_options(self):
         options = ("--only", "opus", "--worker", "--effort", "high")
