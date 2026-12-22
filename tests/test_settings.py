@@ -371,6 +371,7 @@ class FileTests(StateTests):
     def setUp(self):
         super().setUp()
         self.file = self.root / "config.json"
+        self.lock = self.root / "config.lock"
 
     def store(self, change, pid=None):
         """Change the stored settings the way a command does."""
@@ -396,7 +397,8 @@ class FileTests(StateTests):
         config = self.store(Edit(roles={"reviewer": {"effort": "high"}}), "p")
         self.assertEqual(settings.load(self.root), config)
         self.assert_private(self.file)
-        self.assert_only("config.json")
+        self.assert_private(self.lock)
+        self.assert_only("config.json", "config.lock")
 
     def test_a_failed_save_keeps_the_old_file_whole(self):
         before = self.store(Edit(only="opus"))
@@ -406,20 +408,42 @@ class FileTests(StateTests):
         ):
             self.store(Edit(only="astra"))
         self.assertEqual(settings.load(self.root), before)
-        self.assert_only("config.json")
+        self.assert_only("config.json", "config.lock")
 
     def test_a_save_refuses_a_file_changed_since_it_was_read(self):
         previous = settings.load(self.root)
         theirs = self.store(Edit(only="opus"))
         mine = settings.edit(previous, None, Edit(only="astra"))
-        with self.assertRaisesRegex(files.Issue, "changed"):
+        refusal = r"changed since they were read\. Nothing was saved\. Run the command again\.$"
+        with self.assertRaisesRegex(files.Issue, refusal):
             settings.save(self.root, mine, previous)
         self.assertEqual(settings.load(self.root), theirs)
-        self.assert_only("config.json")
+        self.assert_only("config.json", "config.lock")
         self.file.unlink()
-        with self.assertRaisesRegex(files.Issue, "changed"):
+        with self.assertRaisesRegex(files.Issue, refusal):
             settings.save(self.root, mine, theirs)
-        self.assert_only()
+        self.assert_only("config.lock")
+
+    def test_nothing_can_be_saved_between_the_comparison_and_the_replacement(self):
+        previous = settings.load(self.root)
+        mine, theirs = (settings.edit(previous, pid, Edit(only="opus")) for pid in ("p", "q"))
+        replace, refusals = Path.replace, []
+
+        def during(temp, target):
+            with patch.object(Path, "replace", replace), self.assertRaises(files.Issue) as refused:
+                settings.save(self.root, theirs, previous)
+            refusals.append(str(refused.exception))
+            return replace(temp, target)
+
+        with patch.object(Path, "replace", during):
+            settings.save(self.root, mine, previous)
+        self.assertEqual(refusals, [
+            "Another orchalyst command is saving settings. Nothing was saved. Run the command again."
+        ])
+        self.assertEqual(settings.load(self.root), mine)
+        # Run again, the refused command reads the file first, so both changes stay.
+        self.store(Edit(only="opus"), "q")
+        self.assertEqual(sorted(settings.load(self.root)["projects"]), ["p", "q"])
 
     def test_a_mistake_in_the_file_is_an_error_that_names_it(self):
         def worker(fields):
@@ -505,7 +529,7 @@ class FileTests(StateTests):
             settings.load(self.root)
         with self.assertRaisesRegex(files.Issue, "regular file.*config.json"):
             settings.save(self.root, EMPTY, EMPTY)
-        self.assert_only("config.json")
+        self.assert_only("config.json", "config.lock")
 
     @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
     def test_a_symbolic_link_is_refused(self):
@@ -514,23 +538,32 @@ class FileTests(StateTests):
         target = elsewhere / "config.json"
         target.write_text('{"version": 1}', encoding="utf-8")
 
-        def refused():
-            for use in (
-                lambda: settings.load(self.root),
-                lambda: settings.save(self.root, EMPTY, EMPTY),
-            ):
-                with self.assertRaisesRegex(files.Issue, "symbolic link.*config.json"):
-                    use()
+        def refused(use, message):
+            with self.assertRaisesRegex(files.Issue, message):
+                use()
             self.assertEqual([path.name for path in elsewhere.iterdir()], ["config.json"])
             self.assertEqual(target.read_text(encoding="utf-8"), '{"version": 1}')
 
+        def load():
+            settings.load(self.root)
+
+        def save():
+            settings.save(self.root, EMPTY, EMPTY)
+
         self.root.symlink_to(elsewhere, target_is_directory=True)
-        refused()
+        refused(load, "symbolic link.*config.json")
+        refused(save, "symlink in the settings lock path.*config.lock")
         self.root.unlink()
         self.root.mkdir()
         self.file.symlink_to(target)
-        refused()
+        for use in (load, save):
+            refused(use, "symbolic link.*config.json")
         self.assertTrue(self.file.is_symlink())
+        self.file.unlink()
+        self.lock.unlink()
+        self.lock.symlink_to(target)
+        refused(save, "symlink in the settings lock path.*config.lock")
+        self.assert_only("config.lock")
 
 
 class AppliedTests(StateTests):

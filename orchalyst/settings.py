@@ -14,7 +14,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .files import Issue, check_path, read_private, remove_private, replace_private
+from .files import Issue, check_path, hold_lock, read_private, remove_private, replace_private
 
 FAMILIES = {
     "complex": ("astra", "opus"),
@@ -180,12 +180,19 @@ def load(root: Path) -> dict:
 
 def save(root: Path, config: dict, previous: dict) -> None:
     """Replace config.json, only while it still holds what load() returned as previous."""
+    file = root / CONFIG
+    remedy = "Nothing was saved. Run the command again."
+
+    def busy(fd):
+        return f"Another orchalyst command is saving settings. {remedy}"
 
     def unchanged():
         if load(root) != previous:
-            raise Issue("The settings changed since they were read. Nothing was saved. Try again.")
+            raise Issue(f"The settings changed since they were read. {remedy}")
 
-    replace_private(root / CONFIG, config, unchanged)
+    # Without the lock, another save could land between the comparison and the replacement.
+    with hold_lock(file.with_suffix(".lock"), "settings", busy):
+        replace_private(file, config, unchanged)
 
 
 def resolve(config: dict, pid: str | None = None) -> Settings:

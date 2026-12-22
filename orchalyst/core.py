@@ -2,13 +2,11 @@
 
 import copy
 import datetime as dt
-import errno
 import hashlib
 import json
 import os
 import re
 import shlex
-import stat
 import subprocess
 import sys
 import time
@@ -17,7 +15,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import settings
-from .files import Issue, private_dir, write_private
+from .files import Issue, hold_lock, private_dir, write_private
 from .settings import AGENTS, ALL_ROLES, FAMILIES, LEVELS, LINES, Role, Settings, parse_model
 from .text import print_line
 
@@ -1206,46 +1204,8 @@ def pending_path(p, live):
     return ROOT / ("pending-" + key + ".json")
 
 
-# Windows locks are mandatory over their byte range, so lock a byte past the holder note.
-LOCK_OFFSET = 1 << 20
-
-
 def lock_path(pid):
     return ROOT / ("apply-" + digest(pid) + ".lock")
-
-
-def lock_issue(lock, reason):
-    return Issue(f"{reason}: {lock}. Nothing was changed.")
-
-
-def take_lock(fd):
-    if sys.platform == "win32":
-        import msvcrt
-
-        os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-
-def release_lock(fd):
-    if sys.platform == "win32":
-        import msvcrt
-
-        os.lseek(fd, LOCK_OFFSET, os.SEEK_SET)
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(fd, fcntl.LOCK_UN)
-
-
-def contended(exc):
-    if sys.platform == "win32":
-        return exc.errno in (errno.EACCES, errno.EDEADLK)
-    return isinstance(exc, BlockingIOError)
 
 
 NOTE_TIME = "%Y-%m-%dT%H:%M:%SZ"
@@ -1272,64 +1232,24 @@ def lock_note(fd):
     return f"process {holder}, started {since}"
 
 
-def open_lock(lock):
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    try:
-        return os.open(lock, flags, 0o600)
-    except PermissionError:
-        if sys.platform == "win32":
-            raise
-    # A file of this user's with no group or other access, such as one created under umask
-    # 0277, is repaired in place so every apply keeps locking the same file.
-    found = os.lstat(lock)
-    if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o077:
-        raise PermissionError(lock)
-    os.chmod(lock, 0o600)
-    return os.open(lock, flags, 0o600)
-
-
 @contextmanager
 def apply_lock(pid):
-    """Hold this project's apply lock across one whole apply.
+    """Hold this project's apply lock across one whole apply."""
 
-    The operating system releases the lock when its process exits, crash included, so a
-    leftover lock file never blocks a later apply and nothing has to guess at staleness.
-    """
-    lock = lock_path(pid)
-    try:
-        if ROOT.is_symlink() or lock.is_symlink():
-            raise lock_issue(lock, "Refusing a symlink in the apply lock path")
-        private_dir(ROOT)
-        fd = open_lock(lock)
-    except PermissionError:
-        raise lock_issue(
-            lock, "Cannot open the apply lock. Make it readable and writable by your user only (chmod 600)"
-        ) from None
-    except OSError:
-        raise lock_issue(lock, "Cannot open the apply lock") from None
-    try:
-        try:
-            opened = os.fstat(fd)
-            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, os.lstat(lock)):
-                raise lock_issue(lock, "Expected a regular apply lock file")
-            # The creating open honors the umask; set exactly owner read and write.
-            if sys.platform != "win32" and stat.S_IMODE(opened.st_mode) != 0o600:
-                os.fchmod(fd, 0o600)
-            take_lock(fd)
-        except OSError as exc:
-            if not contended(exc):
-                raise lock_issue(lock, "Cannot take the apply lock") from None
-            note = lock_note(fd)
-            raise Issue(
-                f"Another orchalyst apply for {pid} is in progress on this host. "
-                "Wait for it to finish, then preview again. Nothing was changed."
-                + (
-                    f" Its lock file last recorded {note}; confirm that process is still an "
-                    "orchalyst apply before you stop it."
-                    if note
-                    else ""
-                )
-            ) from None
+    def busy(fd):
+        note = lock_note(fd)
+        return (
+            f"Another orchalyst apply for {pid} is in progress on this host. "
+            "Wait for it to finish, then preview again. Nothing was changed."
+            + (
+                f" Its lock file last recorded {note}; confirm that process is still an "
+                "orchalyst apply before you stop it."
+                if note
+                else ""
+            )
+        )
+
+    with hold_lock(lock_path(pid), "apply", busy) as fd:
         try:
             os.ftruncate(fd, 0)
             os.lseek(fd, 0, os.SEEK_SET)
@@ -1338,15 +1258,12 @@ def apply_lock(pid):
         except OSError:
             pass  # The note only describes the holder to a waiting apply.
         try:
-            yield lock
+            yield
         finally:
             try:
                 os.ftruncate(fd, 0)  # A finished holder leaves no note behind.
             except OSError:
                 pass
-            release_lock(fd)
-    finally:
-        os.close(fd)
 
 
 def record_issue(marker, reason):

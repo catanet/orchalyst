@@ -79,13 +79,13 @@ def temp_env():
 
 
 def written(root):
-    """Paths an operation left under root, apart from the reusable per-project apply locks."""
+    """Paths an operation left under root, apart from the reusable lock files."""
     if not root.exists():
         return []
     return sorted(
         path.relative_to(root).as_posix()
         for path in root.rglob("*")
-        if not re.fullmatch(r"apply-[0-9a-f]{64}\.lock", path.name)
+        if not re.fullmatch(r"(apply-[0-9a-f]{64}|config)\.lock", path.name)
     )
 
 HOSTILE = "demo\x1b]0;title\x07\x1b[2J\x9b31m\x85\x9d\u202e\u2066\u2028\u2029\r\n\tend"
