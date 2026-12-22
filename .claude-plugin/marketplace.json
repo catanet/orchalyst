@@ -1,5 +1,6 @@
 {
   "name": "orchalyst",
+  "description": "The Claude Code plugin of orchalyst, which checks how your Orchestrator projects route models and deliver PR reviews.",
   "owner": {"name": "Catalyst"},
   "plugins": [
     {

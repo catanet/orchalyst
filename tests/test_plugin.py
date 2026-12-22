@@ -42,6 +42,10 @@ class FilesTests(unittest.TestCase):
         """Claude Code offers an update only when the version in this file changes."""
         self.assertEqual(load(".claude-plugin/plugin.json")["version"], __version__)
 
+    def test_the_marketplace_says_what_it_offers(self):
+        """Claude Code shows this to users, and its strict validation fails without it."""
+        self.assertTrue(load(".claude-plugin/marketplace.json").get("description"))
+
     def test_the_way_out_names_this_plugin(self):
         marketplace = load(".claude-plugin/marketplace.json")
         [entry] = marketplace["plugins"]
