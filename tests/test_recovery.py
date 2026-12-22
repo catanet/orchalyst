@@ -718,6 +718,44 @@ class SettingsTests(Case):
         self.h.p["config"]["reviewers"][0]["agentConfig"] = {"permissions": "bypass-permissions"}
         self.assertEqual(notes(), [])
 
+    def test_the_preview_names_the_approval_in_effect_and_where_it_comes_from(self):
+        def approvals():
+            return [x for x in self.preview() if " approval " in x and not x.startswith("note")]
+
+        config = self.h.p["config"]
+        # What `ao project set-config --permission` saves.
+        config.update(worker={}, agentConfig={"permissions": "default"})
+        self.assertEqual(approvals(), [
+            "orchestrator approval default (project-wide) -> bypass-permissions",
+            "worker approval default (project-wide) -> bypass-permissions",
+        ])
+        # The mode stays the same, but from now on each role has its own.
+        config["agentConfig"]["permissions"] = "bypass-permissions"
+        self.assertEqual(approvals(), [
+            "orchestrator approval bypass-permissions (project-wide) -> bypass-permissions",
+            "worker approval bypass-permissions (project-wide) -> bypass-permissions",
+        ])
+        self.assertNotIn("without asking", self.output.getvalue())
+
+    def test_a_worker_that_follows_the_orchestrator_onto_bypass_is_named(self):
+        self.h.p["config"]["worker"] = {}
+        self.configure(Edit(roles={"worker": {"approval": "keep"}}))
+        lines = self.preview()
+        self.assertIn("orchestrator approval unset -> bypass-permissions", lines)
+        self.assertIn("worker approval unset -> bypass-permissions (from the orchestrator)", lines)
+        (note,) = [line for line in lines if "without asking" in line]
+        # Only the orchestrator's keep helps here. The worker has it already.
+        self.assertIn("built-in default", note)
+        self.assertTrue(note.endswith(" --worker --approval keep --orchestrator --approval keep"), note)
+        self.output.truncate(self.output.seek(0))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertIn(
+            " --worker --approval default --orchestrator --approval default, then run setup again.\n",
+            self.output.getvalue(),
+        )
+        self.assertNotIn("permissions", self.h.p["config"]["worker"]["agentConfig"])
+        self.assertEqual([x for x in self.preview() if "pproval" in x], [])
+
     def test_an_apply_that_turns_on_bypass_says_how_to_change_it(self):
         self.assertEqual(core.setup(self.args), 0)
         self.assertIn(
@@ -1245,6 +1283,35 @@ class BackupTests(Case):
         self.output.truncate(self.output.seek(0))
         self.assertEqual(self.restore(), 0)
         self.assertNotIn("Bypass", self.output.getvalue())
+
+    def test_a_restore_names_the_approval_it_returns_to(self):
+        """The backup may hold no approval, and another one is then in effect."""
+        bypass = {"agentConfig": {"permissions": "bypass-permissions"}}
+        end = ", then run setup again."
+        self.configure(Edit(roles={"worker": {"approval": "default"}}))
+        for config, lines, roles in (
+            (
+                bypass,
+                [
+                    "orchestrator approval bypass-permissions -> bypass-permissions (project-wide)",
+                    "worker approval default -> bypass-permissions (project-wide)",
+                ],
+                " --worker --approval default",
+            ),
+            (
+                {"orchestrator": bypass},
+                ["worker approval default -> bypass-permissions (from the orchestrator)"],
+                " --worker --approval default",
+            ),
+        ):
+            with self.subTest(config=config):
+                self.h.p["config"] = copy.deepcopy(config)
+                self.args.align_idle = False
+                self.assertEqual(core.setup(self.args), 0)
+                shown = self.preview(action="restore", backup=str(self.newest()))
+                self.assertEqual([x for x in shown if " approval " in x], lines)
+                (note,) = [x for x in shown if "without asking" in x]
+                self.assertTrue(note.endswith("orchalyst config --project p" + roles + end), note)
 
     def test_a_changed_reviewer_stops_a_restore_that_covers_it(self):
         self.assertEqual(core.setup(self.args), 0)
