@@ -59,6 +59,7 @@ Every change states which of these inputs it touches.
 
 - **A project ID only means something on its host.** Keep the host with every result, and run setup and restore only through the local host.
 - **Settings win on four values.** On agent, model, effort and approval, a project's orchalyst settings win over `CLAUDE.md`, `AGENTS.md` and similar files.
+- **Approval means the mode in effect.** Read it through `approval_in_effect()`, never from the role alone, and say where it comes from: a role without its own takes the project-wide mode, and a worker with neither its coordinator's.
 - **Keep the project's own restrictions on everything else.** Preserve `relay` and `inherit` profiles exactly, and never widen what a project's instructions allow.
 - **Connect only where asked.** Open SSH only for an alias the user passes, and WSL only for running distributions on Windows. Desktop host labels never start a connection.
 
