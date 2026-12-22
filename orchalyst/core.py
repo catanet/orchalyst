@@ -1831,17 +1831,21 @@ def run_setup(args):
                 h, p, before["id"], target, before["selection"], record=record, pending=pending
             )
         except ChatBusy:
-            if switch_first or old == new:
-                print_line("  settings unchanged. Idle chat deferred (busy).")
-            else:
-                print_line("  settings saved and verified. Idle chat deferred (busy).")
+            if old != new and not switch_first:
+                result = "settings saved and verified"
+            elif config == previous:
+                result = "settings unchanged"
+            else:  # The override is saved by now, so name what is not.
+                result = "Project settings " + ("unchanged" if old == new else "not saved")
+            print_line(f"  {result}. Idle chat deferred (busy).")
             if not switch_first:
                 save_record()
             return 1
         pending = record
         if not visible:
             if switch_first:
-                print_line("  settings not saved. Wait for the chat switch before retrying.")
+                subject = "settings" if config == previous else "Project settings"
+                print_line(f"  {subject} not saved. Wait for the chat switch before retrying.")
             elif old != new:
                 print_line("  settings saved and verified.")
             print_line(" ", pending_message(pid))
