@@ -638,6 +638,8 @@ class AppliedTests(StateTests):
         roles_only = {k: v for k, v in self.record["settings"].items() if k not in ("mode", "prefer")}
         changes = [((key,), None) for key in self.record if key != "profile"]
         changes += [(("settings", key), None) for key in self.record["settings"]]
+        changes += [(("settings", "sources", key), None) for key in self.record["settings"]["sources"]]
+        changes += [(("targets", name), None) for name in targets]
         changes += [((part, "worker", key), None) for part in ("settings", "targets") for key in role]
         changes += [(("choices", tier), None) for tier in self.record["choices"]]
         changes += [
@@ -647,10 +649,13 @@ class AppliedTests(StateTests):
             (("settings",), []),
             (("settings",), roles_only),
             (("settings", "sources"), []),
+            (("settings", "sources"), {}),
+            (("settings", "sources", "note"), "built-in"),
             (("settings", "worker", "approval"), "FORGED"),
             (("settings", "note"), "FORGED"),
             (("settings", "sources", "mode"), "FORGED"),
             (("targets",), []),
+            (("targets",), {}),
             (("targets", "worker"), "FORGED"),
             (("targets", "worker", "agent"), "other"),
             (("targets", "worker", "model"), "astra"),
@@ -687,11 +692,12 @@ class AppliedTests(StateTests):
                     settings.save_applied(self.root, "p", record)
         self.assertEqual(settings.load_applied(self.root, "p"), self.record)
 
-    def test_a_record_may_lack_a_role_or_a_route_the_host_does_not_offer(self):
+    def test_a_record_may_lack_routes_and_name_a_model_of_no_family(self):
+        """Setup stops if the host does not offer a role's model, but not if a tier has none."""
         record = copy.deepcopy(self.record)
-        del record["targets"]["worker"]
         record["choices"] = {tier: [] for tier in settings.FAMILIES}
-        record["settings"]["worker"].update(agent="claude-code", model="claude-fable-5-2")
+        for part in ("settings", "targets"):
+            record[part]["worker"].update(agent="claude-code", model="claude-fable-5-2")
         settings.save_applied(self.root, "p", record)
         self.assertEqual(settings.load_applied(self.root, "p"), record)
 
