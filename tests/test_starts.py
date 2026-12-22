@@ -475,6 +475,16 @@ class ExpansionTests(Table):
             ('ao session switch "$@"', Start("switch", unreadable=("command",))),
             ('ao subagent start "$@"', Start("subagent", unreadable=("command",))),
             ('ao subagent start Fix "$2"', Start("subagent", unreadable=("command",))),
+            # These start something only with some options, which can be among the hidden ones.
+            (
+                "ao session restore p-1 $OPTIONS",
+                Start("switch", session="p-1", unreadable=("command",)),
+            ),
+            (
+                'ao automation update a-1 ${M:+--model "$M"}',
+                Start("automation", unreadable=("command",)),
+            ),
+            ("ao task start Fix $OPTIONS", Start("worker", unreadable=("command",))),
         )
 
     def test_a_command_that_is_not_written_out_is_not_a_start(self):
@@ -540,6 +550,15 @@ class VariableTests(Table):
             ('set -- spawn --name x; ao "$@"', unclear),
             ('set -- ao spawn; "$@" --model m', unclear),
             ('set -- ao spawn; $T "$@" --model m', unclear),
+        )
+
+    def test_every_kind_of_start_that_a_variable_gives(self):
+        review = Start("review", unreadable=("command",))
+        worker = Start("worker", unreadable=("command",))
+        self.check(
+            ("c='ao review trigger; ao spawn; ao spawn'; eval \"$c\"", review, worker),
+            ('r() { ao "$@"; }; r review trigger; r spawn --name x', review, worker),
+            ("c='review trigger'; ao $c; c=spawn; ao $c", review, worker, review, worker),
         )
 
     def test_the_program_that_is_kept_in_a_variable(self):
@@ -670,6 +689,10 @@ class CallTests(Table):
                 '"agentConfig": {"model": "m", "effort": "max"}}\'',
                 Start("review", "", "p-1", "codex", "m", "max"),
             ),
+            (
+                """ao call session.spawn --input '{"agentConfig": {"model": "m"}}'""",
+                WORKER,
+            ),
         )
 
     def test_input_that_the_command_reads(self):
@@ -728,6 +751,14 @@ class CallTests(Table):
                 Start("worker", model="m"),
             ),
             ('ao call session.spawn --input "{$MODEL}"', unclear),
+            (
+                'ao call automation.update --input "$INPUT"',
+                Start("automation", unreadable=("command",)),
+            ),
+            (
+                'ao call review.trigger --input "{\\"agentConfig\\": $CONFIG}"',
+                Start("review", unreadable=("model", "effort")),
+            ),
         )
 
     def test_calls_that_start_nothing(self):
@@ -870,6 +901,7 @@ class BrokenTextTests(Table):
                 "ao session --project p switch p-1 codex\necho 'x",
                 Start("switch", unreadable=("command",)),
             ),
+            ("ao review trigger; ao spawn 'x", Start("review", unreadable=("command",)), unclear),
         )
 
     def test_text_that_cannot_be_followed_and_names_no_start(self):

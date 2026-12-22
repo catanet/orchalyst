@@ -181,7 +181,7 @@ def read_tool(name: str, data: object) -> list[Start]:
     if tool == "call":
         call = data if isinstance(data, dict) else {}
         kind, data = _ACTIONS.get(str(call.get("action")), ""), call.get("input") or {}
-    values = _read_input(data)
+    values = _read_input(kind, data)
     return _start(kind, values or {}, unclear=values is None)
 
 
@@ -212,11 +212,10 @@ class _Reader:
             clear = False
         if clear and self.left >= 0:
             return starts
-        for mention in _MENTION.finditer("" if starts else text):
+        for mention in _MENTION.finditer(text):
             words = mention[1].replace("\\\n", " ").split()
-            if starts := self.ao(_Command(["ao", *words]), 0):
-                break
-        return [Start(start.kind, unreadable=("command",)) for start in starts[:1]]
+            starts += self.ao(_Command(["ao", *words]), 0)
+        return _one_per_kind(starts)
 
     def starts(self, commands: "list[_Command]", tail: "_Command | None") -> list[Start]:
         if tail:
@@ -264,10 +263,10 @@ class _Reader:
         for number, word in enumerate(words, 1):
             self.given[str(number)][word] = None
 
-    def follow(self, words: list[str], at: int, command: "_Command") -> list[Start]:
-        """Read a command again with each text that the variable at `at` gets."""
-        for name in _MARK.findall(words[at]):
-            starts: list[Start] = []
+    def follow(self, words: list[str], held: list[int], command: "_Command") -> list[Start]:
+        """Read a command again with each text that a variable in these words gets."""
+        starts: list[Start] = []
+        for at, name in ((at, name) for at in held for name in _MARK.findall(words[at])):
             texts = self.given.pop(name, {})  # it is not followed inside itself
             for text in texts:
                 self.left -= 10 * len(words)
@@ -277,13 +276,10 @@ class _Reader:
                 if word != text or isinstance(words[at], _Quoted) and name[:1] != "@":
                     word = shlex.quote(word)
                 tail = _Command(words[at + 1 :], command.stdin, command.source)
-                if starts := self.script(f"{shlex.join(words[:at])} {word}", tail):
-                    break
+                starts += self.script(f"{shlex.join(words[:at])} {word}", tail)
             if texts:
                 self.given[name] = texts
-            if starts:
-                return [Start(starts[0].kind, unreadable=("command",))]
-        return []
+        return _one_per_kind(starts)
 
     def command(self, command: "_Command") -> list[Start]:
         """The starts that one command makes, whatever runs it."""
@@ -327,7 +323,7 @@ class _Reader:
                 own = -1
             else:
                 runner, own = "", -1
-        return next(filter(None, (self.follow(words, at, command) for at in held)), [])
+        return self.follow(words, held, command)
 
     def may_be_ao(self, mark: str) -> bool:
         """Whether a variable can be the name of the program and nothing more."""
@@ -362,7 +358,7 @@ class _Reader:
         spec = _COMMANDS.get(" ".join(verb[:size]))
         if not spec or verb[0] == "call" and "\0" in "".join(verb[1:]):
             held = places[: skipped + 2] if verb and verb[0] in _FIRST_WORDS else places[:skipped]
-            return next(filter(None, (self.follow(words, at, command) for at in held)), [])
+            return self.follow(words, held, command)
         kind, *fields = spec
         if "from" in values:  # switches every session of an agent
             fields = ["agent"]
@@ -374,7 +370,7 @@ class _Reader:
         if kind == "call":
             kind = _ACTIONS.get(values.get("action", ""), "")
             text = values.get("input", "{}")
-            given = _read_input(_read_json(_stdin(command) if text == "-" else text))
+            given = _read_input(kind, _read_json(_stdin(command) if text == "-" else text))
             unclear |= given is None
             values = {"host": values.get("host", ""), **(given or {})}
         return _start(kind, values, unclear, self.given)
@@ -465,12 +461,13 @@ def _read_json(text: str) -> object:
         return None
 
 
-def _read_input(data: object) -> dict[str, str] | None:
+def _read_input(kind: str, data: object) -> dict[str, str] | None:
     """The fields that the input of a tool or an action fills. None if it is no mapping."""
     if not isinstance(data, dict):
         return None
-    if isinstance(config := data.get("agentConfig"), dict):
-        data = {**data, **config}
+    if kind == "review" and (config := data.get("agentConfig")):  # has its model and effort
+        hidden = dict.fromkeys(("model", "effort"), _HIDDEN)
+        data = {**data, **(config if isinstance(config, dict) else hidden)}
     return {
         _KEYS[key]: value if isinstance(value, str) else _HIDDEN
         for key, value in data.items()
@@ -483,11 +480,11 @@ def _start(
 ) -> list[Start]:
     """The start of this kind, if it is one. `changed` holds the variables that the text sets."""
     if kind == "restore":
-        kind = "switch" if values.get("model") or values.get("effort") else ""
+        kind = "switch" if unclear or values.get("model") or values.get("effort") else ""
     elif kind == "update":  # the automation keeps what is not given
-        kind = "automation" if values.keys() & {"agent", "model", "effort"} else ""
+        kind = "automation" if unclear or values.keys() & {"agent", "model", "effort"} else ""
     elif kind == "task":
-        kind = "worker" if values.get("worker") in _ON else ""
+        kind = "worker" if unclear or values.get("worker") in _ON else ""
     if not kind:
         return []
     if kind == "automation":
@@ -508,6 +505,12 @@ def _start(
         standalone=standalone,
     )
     return [start]
+
+
+def _one_per_kind(starts: list[Start]) -> list[Start]:
+    """One start for each kind among these, with nothing else about it known."""
+    kinds = dict.fromkeys(start.kind for start in starts)
+    return [Start(kind, unreadable=("command",)) for kind in kinds]
 
 
 class _Unclear(Exception):
