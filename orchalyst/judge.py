@@ -20,6 +20,7 @@ REVIEW = "Review:"  # how the name of a worker that reviews starts
 _APPROVALS: dict[str | None, int] = {"default": 0, "accept-edits": 1, "auto": 2}
 _NEW = ("worker", "orchestrator")  # starts that take what they leave out from the saved defaults
 _WRITE_OUT = "Write every value out in the command itself."
+_ONE_START = " A one-time exception covers one start, not an automation, since its runs repeat."
 _LEADS = {
     "worker": "Use ",
     "orchestrator": "Use ",
@@ -70,7 +71,8 @@ def judge(
 ) -> Verdict:
     """Say whether a start may go ahead and, if not, what to run instead.
 
-    An exception covers one start, so mark it used before judging the next one.
+    An exception covers one start, so mark it used before judging the next one. It never covers an
+    automation, whose runs repeat.
     """
     # No setting limits a review. Another machine has its own, a worker without a project none.
     elsewhere = start.host and "host" not in start.unreadable
@@ -104,14 +106,17 @@ def judge(
     asked |= given
 
     choices = _choices(applied, saved, role, name)
-    excepted = _excepted(applied, exceptions, choices[0].approval)
+    excepted, note = _excepted(applied, exceptions, choices[0].approval), ""
+    if start.kind == "automation":
+        note = _ONE_START if any(choice.fits(asked) for choice in excepted) else ""
+        excepted = []
     for choice in choices + excepted:
         if choice.permits(asked):
             return Verdict(True, exception=choice.exception)
 
     # The approval is at fault only where everything else fits.
     fitting = [c for c in choices if c.fits(asked)] or [c for c in excepted if c.fits(asked)]
-    problem = _problem(asked, FIELDS if fitting else FIELDS[:3])
+    problem = _problem(asked, FIELDS if fitting else FIELDS[:3]) + note
     if any(choice.permits(asked) for choice in _choices(applied, saved, role, REVIEW)):
         problem += f' Only a worker whose name starts with "{REVIEW}", written out, may use that.'
     if "effort" in asked:

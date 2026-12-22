@@ -360,14 +360,27 @@ class JudgeTests(unittest.TestCase):
         self.allow(nightly + "max --name 'Review: open PRs'")
         self.refuse(nightly + "max --name Nightly", "Only a worker whose name starts with")
         self.refuse(nightly + "xhigh --kind orchestrator")
-        self.use(applied(**ONLY_OPUS), exceptions=[SOL_ONCE])
-        sol = "ao automation create --harness codex --model gpt-6.2-sol --effort max"
-        self.allow(sol, exception="e1")
         # It has no option for the approval, so one that became looser is not its fault.
         record = applied(worker={"approval": "auto"})
         self.use(record, worker={"approval": "bypass-permissions"})
         self.allow(nightly + "max")
         self.refuse("ao automation create", "--model gpt-6.3-astra --effort high")
+
+    def test_an_exception_does_not_cover_an_automation(self):
+        note = "A one-time exception covers one start, not an automation, since its runs repeat. "
+        nightly = "ao automation create --harness codex --model gpt-6.2-sol --effort "
+        start = the_start(nightly + "max")
+        for record in (applied(**ONLY_OPUS), applied("inherit")):
+            self.use(record)
+            plain = self.judge(start).reason
+            for change in ({"project": "q"}, {"effort": "high"}, {"expires": 0}, {"used": True}):
+                self.exceptions = [{**SOL_ONCE, **change}]
+                self.assertEqual(self.judge(start).reason, plain)
+            self.exceptions = [SOL_ONCE]
+            self.refuse(nightly + "max", "this automation: codex / gpt-6.2-sol / max. " + note)
+            self.assertEqual(self.judge(start).reason.replace(note, ""), plain)
+        self.use(applied(), exceptions=[{**SOL_ONCE, "effort": "high"}])
+        self.allow(nightly + "high")
 
     def test_an_automation_in_a_project_that_inherits(self):
         create = "ao automation create --project p "
