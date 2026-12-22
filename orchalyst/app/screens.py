@@ -31,7 +31,13 @@ BYPASS_NOTE = "note: Bypass permissions "
 # Engine result lines after an apply, shown in its own words. Exit 1 can mean the
 # settings were saved with the chat left alone, or withheld until a pending switch lands.
 RESULT_LABELS = {"verified complete project config": "Project settings saved and verified."}
-RESULT_PREFIXES = ("settings ", "Project settings ", "Chat switch pending", "no settings changes")
+RESULT_PREFIXES = (
+    "settings ",
+    "Project settings ",
+    "Chat switch pending",
+    "no settings changes",
+    "no changes to the project",
+)
 # Engine outcomes after which the project settings were not written.
 NOT_SAVED = ("settings unchanged", "settings not saved", "Project settings not saved")
 # A dismissed preview may still be running. Serialize stdout captures.
@@ -319,8 +325,8 @@ def change_line(line: str) -> tuple[str, str]:
 
 
 def planned_setting(line: str) -> bool:
-    """Match the engine's planned settings rows: role settings, managed keys and the Bypass note."""
-    if line.startswith(BYPASS_NOTE):
+    """Match the engine's planned rows: role settings, managed keys, the record, the Bypass note."""
+    if line.startswith((BYPASS_NOTE, "applied record ")):
         return True
     head, _, rest = line.partition(" ")
     if head in settings.ALL_ROLES:
@@ -395,7 +401,11 @@ def preview(pid, backup=None, align=False):
 
 def confirm(args, change_lines):
     page = Page("Confirm  /  " + args.project, reviewed_rows=set(), review_offset=0)
-    page.line("Save these changes on this host? A private backup will be created.", "warn")
+    question = "Save these changes on this host?"
+    # The engine backs up only a project it changes, and its preview says when it changes none.
+    if ("no changes to the project", "") not in change_lines:
+        question += " A private backup will be created."
+    page.line(question, "warn")
     page.lines.extend(change_lines)
     page.item("Cancel", "Return to preview", "back")
     page.item("Apply " + args.action, "Write local settings", "apply", args)

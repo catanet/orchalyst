@@ -280,7 +280,8 @@ class ScreenTests(unittest.TestCase):
         cases = (
             ("restore waiting for a switch", queued_restore,
              "Settings not saved. Wait for the chat switch before retrying.",
-             ("WARNING: Auto review PRs: on", "WARNING: Workers request a built-in review: on")),
+             ("WARNING: Auto review PRs: on", "WARNING: Workers request a built-in review: on",
+              "applied record removed")),
             ("setup deferred at preflight", busy_at_preflight,
              "Settings unchanged. Idle chat deferred (busy).",
              ("Auto review PRs: off", "Workers request a built-in review: off",
@@ -316,6 +317,28 @@ class ScreenTests(unittest.TestCase):
                     self.assertTrue([line for line in text if line.startswith("Switch pending: idle chat p-1 ")])
                 else:
                     self.assertFalse([line for line in text if "idle chat p-1" in line])
+
+    def test_a_restore_that_changes_only_the_applied_record_can_be_applied(self):
+        fixture = Fixture()
+        original = json.loads(json.dumps(fixture.p["config"]))
+        question = "Save these changes on this host?"
+        with temp_env(), patch.object(core, "Host", return_value=fixture):
+            confirm = screens.open_page(screens.preview("p").items[-1])
+            self.assertEqual(confirm.lines[0], (question + " A private backup will be created.", "warn"))
+            screens.open_page(confirm.items[-1])
+            (backup,) = (core.ROOT / "backups").glob("*.json")
+            fixture.p["config"] = original
+            preview = screens.preview("p", str(backup))
+            confirm = screens.open_page(preview.items[-1])
+            receipt = screens.open_page(confirm.items[-1])
+            self.assertIsNone(settings.load_applied(core.ROOT, "p"))
+            # The project did not change, so no backup was written or promised.
+            self.assertEqual(list((core.ROOT / "backups").glob("*.json")), [backup])
+        self.assertEqual(confirm.lines[0], (question, "warn"))
+        self.assertEqual(receipt.title, "Saved  /  p")
+        for page in (preview, confirm, receipt):
+            self.assertIn(("applied record removed", ""), page.lines)
+        self.assertIn(("No changes to the project", ""), receipt.lines)
 
     def test_receipt_warns_when_a_restore_turns_a_review_trigger_on(self):
         def restore(args, buf, *, on_start=None):
