@@ -1719,6 +1719,8 @@ def run_setup(args):
         for msg in warnings + reasons:
             print_line("  note:", msg)
         new = proposed(p, models, mode, s)
+        if len(old.get("reviewers") or []) > 1:
+            keys = FIRST_MANAGED  # Setup leaves that list alone, so its backup does not cover it.
         applied = applied_record(p, s, models, mode)
         if live and args.align_idle:
             goal = selection(targets(models, s)["orchestrator"])

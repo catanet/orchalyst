@@ -1420,6 +1420,27 @@ class BackupTests(Case):
         with self.assertRaisesRegex(core.Issue, "Managed fields changed"):
             self.restore()
 
+    def test_a_list_of_several_reviewers_can_change_before_a_restore(self):
+        """Setup leaves such a list alone, so its backup does not cover it."""
+        self.h.p["config"]["reviewers"] = [{"harness": "codex"}, {"harness": "claude-code"}]
+        for wait in (False, True):
+            with self.subTest(wait=wait):
+                before = self.h.project("p")
+                self.assertEqual(core.setup(self.args), 0)
+                file = self.newest()
+                backup = json.loads(file.read_text())
+                self.assertEqual(backup["managed"], list(self.SIX))
+                self.assertEqual(backup["before"], self.six(before["config"]))
+                if wait:  # The switch back stays queued, and lands before the second try.
+                    with patch.object(self.h, "cli") as switch:
+                        self.assertEqual(self.restore(file), 1)
+                    self.h.cli(*switch.call_args.args)
+                for config in (self.h.p["config"], before["config"]):
+                    config["reviewers"].append({"harness": "codex", "agentConfig": {"effort": "low"}})
+                self.assertEqual(self.restore(file), 0)
+                self.assertEqual(self.h.p, before)
+                self.assertEqual(core.identity(self.h.live), self.selection)
+
     def test_a_1_0_backup_restores_its_six_fields_and_leaves_the_reviewer_alone(self):
         source = self.set_up_by_1_0()
         reviewers = [{"harness": "claude-code", "agentConfig": {"model": "claude-opus-5-4"}}]
