@@ -498,10 +498,10 @@ class FileTests(StateTests):
                 self.assertIn(str(self.file), str(caught.exception))
                 self.assertEqual(self.file.read_text(encoding="utf-8"), text)
 
-    def test_the_advice_to_remove_the_file_says_what_the_defaults_allow(self):
+    def test_the_advice_to_move_the_file_aside_says_what_the_defaults_allow(self):
         self.put('{"version": 1, "defaults": {"worker": {"approvel": "default"}}}')
         with self.assertRaisesRegex(
-            files.Issue, r"or remove it to use the built-in defaults, which turn on Bypass permissions\.$"
+            files.Issue, r"or move it aside to use the built-in defaults, which turn on Bypass permissions\.$"
         ):
             settings.load(self.root)
 

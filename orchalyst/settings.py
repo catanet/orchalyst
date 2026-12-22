@@ -174,7 +174,7 @@ def load(root: Path) -> dict:
             check_layer(layer, f"projects.{pid}")
     except Issue as exc:
         raise Issue(
-            f"{exc} Correct {file}, or remove it to use the built-in defaults, which turn on "
+            f"{exc} Correct {file}, or move it aside to use the built-in defaults, which turn on "
             "Bypass permissions."
         ) from None
     return config
