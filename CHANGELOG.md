@@ -13,12 +13,20 @@ The notable changes in each release. The application version is set in `orchalys
 
 ## 1.1.0 (unreleased)
 
-Adjustable settings for each role. **Setup now turns on Bypass permissions by default:** coordinator and worker sessions that start afterward run commands and change files without their normal approval prompts. To leave each agent on its own permission settings instead, run `orchalyst config --worker --approval default --orchestrator --approval default` before setup.
+Adjustable settings for each role. **Setup now turns on Bypass permissions by default:** coordinator and worker sessions that start afterward run commands and change files without their normal approval prompts. To leave each project's approval modes as they are, run `orchalyst config --worker --approval keep --orchestrator --approval keep` before setup.
+
+### Upgrading from 1.0
+
+Installing 1.1 changes no project. `check` shows `REVIEW` for every project that 1.0 set up until you run setup for it again. That setup can make three changes 1.0 did not, so read its preview first:
+
+- **Bypass permissions** for the coordinator and workers, in place of a mode such as `accept-edits`. The command above keeps that mode; `default` in place of `keep` returns each agent to its own permission settings.
+- **xHigh effort** for the coordinator, in place of High. With this default, `check` also flags a chat at High until it is switched, which `orchalyst setup PROJECT --align-idle --apply` does for an idle one. `orchalyst config --orchestrator --effort high` keeps High, and `check` then expects High from the chat too.
+- **Your reviewer setting** in place of the project's reviewer: Claude Code with the newest Opus at Max, unless you choose another, as in `orchalyst config --reviewer --agent codex`.
 
 ### Added
 
-- **Settings.** `orchalyst config` sets each role's agent, model, effort and approval mode, for every project or for one, and shows which values you set. `--only MODEL` runs every worker on one model, `--prefer opus` or `--prefer astra` keeps every tier to that line, and an exact model ID pins a version. `setup` takes the same options and saves them with `--apply`. The settings are in `~/.orchalyst/config.json`.
-- **Approval modes and the reviewer.** `check` and `setup` cover the approval mode of the coordinator and worker, and the project's reviewer. Both native review triggers stay off.
+- **Settings.** `orchalyst config` sets each role's agent, model, effort and approval mode, for every project or for one, and shows which values you set. `--only MODEL` runs every worker on one model, `--prefer opus` or `--prefer astra` keeps every tier to that line, and an exact model ID pins a version. `setup` takes the same options and saves them with `--apply`. After a change, `config` names each project that keeps a value of its own or needs setup. The settings are in `~/.orchalyst/config.json`.
+- **Approval modes and the reviewer.** `check` and `setup` cover the approval mode in effect for the coordinator and worker, and the project's reviewer. Setup replaces the reviewer a project has with your setting, but leaves a list of several alone. Both native review triggers stay off.
 - **Claude Code plugin.** In the sessions Orchestrator starts, it refuses a worker, a switch or a fork that does not fit the project's settings, tells a coordinator which settings are in force, and has it ask you when they change. `orchalyst allow` lets one start through, and `orchalyst answer` records a Later. Install it in each Claude account.
 - **Terminal app.** A project's page and **Model routing** show the settings in use.
 
@@ -26,9 +34,16 @@ Adjustable settings for each role. **Setup now turns on Bypass permissions by de
 
 - **Effort.** The coordinator's default is xHigh instead of High, and a live coordinator must match its configured effort exactly. High, xHigh and Max all passed before.
 - **Precedence.** The managed instructions put these settings above `CLAUDE.md`, `AGENTS.md` and other project files on agent, model, effort and approval.
-- **Policy version.** The managed rules are now `1.1`, so `check` flags every enrolled project until you run setup for it again.
-- **Backups.** They cover the reviewer too, seven settings instead of six. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
-- **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference there is a note instead of a flag.
+- **Policy version.** The managed rules are now `1.1`.
+- **Backups.** They cover the reviewer too, seven settings instead of six, unless the project lists several reviewers. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
+- **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference that its own settings can explain is a note instead of a flag.
+- **Missing models.** `check` flags an agent or model family that the catalog lacks only when your settings can use it, and notes it otherwise.
+- **Bundled libraries.** markdown-it-py and mdurl, which the app never used, are no longer included.
+
+### Fixed
+
+- **Projects without saved settings.** Setup no longer stops with `Readback mismatch` on a project that had no saved settings, and neither does a restore to that state.
+- **Error pages in the app.** A refused setup or restore also shows the notes that name the cause, such as a model catalog that could not be read. The page for a damaged backup says where to choose another.
 
 ## 1.0.0 - 2026-12-21
 

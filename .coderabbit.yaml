@@ -34,7 +34,7 @@ reviews:
           - label: policy
             instructions: Changes to role settings, routing tiers, model detection or managed instruction rules (orchalyst/settings.py, targets, routes, detect, merged, policy, worker_policy and the review policy in orchalyst/core.py, and .coderabbit/instructions/policy.md).
           - label: apply
-            instructions: Changes to setup or restore writes, chat switching, locks, pending records, applied records, backups or private state files (proposed, applied_record, write_config, snapshot, switch_record, take_lock, the pending functions, restore_plan, setup and run_setup in orchalyst/core.py, save, load_applied and save_applied in orchalyst/settings.py, and orchalyst/files.py).
+            instructions: Changes to setup or restore writes, chat switching, locks, pending records, applied records, backups or private state files (proposed, applied_record, write_config, snapshot, switch_record, apply_lock, the pending functions, restore_plan, setup and run_setup in orchalyst/core.py, save, load_applied and save_applied in orchalyst/settings.py, and orchalyst/files.py).
           - label: hosts
             instructions: Changes to host access through ao, WSL or ssh, or to inventory (Host, path_entries, find_program, local_ao, windows_program, inventory and its helpers in orchalyst/core.py, and orchalyst.cmd).
           - label: cli
