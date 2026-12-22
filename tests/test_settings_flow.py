@@ -156,7 +156,7 @@ class SettingsFlowTests(CliCase):
         before = self.daemon()
         confirm = screens.open_page(screens.preview("p").items[-1])
         self.invoke(0, "config", "--worker", "--effort", "high")
-        with self.assertRaisesRegex(core.Issue, "Open a new preview"):
+        with self.assertRaisesRegex(screens.SetupFailure, "Open a new preview"):
             screens.open_page(confirm.items[-1])
         self.assertEqual(self.daemon(), before)
         self.assertEqual(written(core.ROOT), ["config.json"])

@@ -14,7 +14,7 @@ from ..core import Issue
 from ..text import clean
 from .display import frame
 from .screens import Page, home, open_page
-from .screens import DATA_ERRORS, SETUP_OUTPUT, ApplyFailure, Entry, error_page
+from .screens import DATA_ERRORS, SETUP_OUTPUT, Entry, SetupFailure, error_page
 
 
 REFRESHABLE = {"projects", "reviews", "models", "setup", "restore", "backups", "preview", "toggle"}
@@ -162,7 +162,7 @@ def run():
                 )
             else:
                 next_page = await read_page(item)
-        except (Issue, ApplyFailure, *DATA_ERRORS) as exc:
+        except (Issue, SetupFailure, *DATA_ERRORS) as exc:
             next_page = error_page(exc, item)
         finally:
             if pending is asyncio.current_task():
