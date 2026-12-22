@@ -1,0 +1,11 @@
+{
+  "name": "orchalyst",
+  "owner": {"name": "Catalyst"},
+  "plugins": [
+    {
+      "name": "orchalyst",
+      "source": "./",
+      "description": "Refuses Orchestrator sessions that do not fit the settings you applied with orchalyst."
+    }
+  ]
+}
