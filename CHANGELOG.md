@@ -20,7 +20,7 @@ Adjustable settings for each role. **Setup now turns on Bypass permissions by de
 Installing 1.1 changes no project. `check` shows `REVIEW` for every project that 1.0 set up until you run setup for it again. That setup can make three changes 1.0 did not, so read its preview first:
 
 - **Bypass permissions** for the coordinator and workers, in place of a mode such as `accept-edits`. The command above keeps that mode; `default` in place of `keep` returns each agent to its own permission settings.
-- **xHigh effort** for the coordinator, in place of High. `orchalyst config --orchestrator --effort high` keeps High. `check` still flags a chat that runs at High until it is switched, which `orchalyst setup PROJECT --align-idle --apply` does for an idle one.
+- **xHigh effort** for the coordinator, in place of High. With this default, `check` also flags a chat at High until it is switched, which `orchalyst setup PROJECT --align-idle --apply` does for an idle one. `orchalyst config --orchestrator --effort high` keeps High, and `check` then expects High from the chat too.
 - **Your reviewer setting** in place of the project's reviewer: Claude Code with the newest Opus at Max, unless you choose another, as in `orchalyst config --reviewer --agent codex`.
 
 ### Added
