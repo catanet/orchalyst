@@ -13,7 +13,7 @@ The notable changes in each release. The application version is set in `orchalys
 
 ## 1.1.0 (unreleased)
 
-Adjustable settings for each role. **Setup now turns on Bypass permissions by default:** coordinator and worker sessions that start afterward run commands and change files without their normal approval prompts. To leave each project's approval modes as they are, run `orchalyst config --worker --approval keep --orchestrator --approval keep` before setup.
+Adjustable settings for each role. **Setup now turns on Bypass permissions by default:** coordinator and worker sessions that start afterward run commands and change files without their normal approval prompts. To leave each project's approval modes as they are, run `orchalyst config --worker --approval keep --orchestrator --approval keep` before setup, and again with `--project PROJECT` for a project with an approval setting of its own.
 
 ### Upgrading from 1.0
 

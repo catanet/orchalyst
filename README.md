@@ -167,7 +167,7 @@ Before it restores, orchalyst checks that the file is not a symbolic link, sits 
 > orchalyst config --worker --approval keep --orchestrator --approval keep
 > ```
 >
-> `default` in place of `keep` returns each agent to its own permission settings. It replaces a mode such as `accept-edits`, and turns Bypass permissions off where a project already has it.
+> The command names each project that keeps an approval setting of its own. Run it again with `--project PROJECT` for those. `default` in place of `keep` returns each agent to its own permission settings. It replaces a mode such as `accept-edits`, and turns Bypass permissions off where a project already has it.
 
 ```sh
 orchalyst config                                      # show every value and which ones you set

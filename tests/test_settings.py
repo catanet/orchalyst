@@ -456,6 +456,8 @@ class FileTests(StateTests):
             ("[]", "JSON object"),
             ("{}", "version must be 1"),
             ('{"version": 2, "defaults": {}, "projects": {}}', "version must be 1"),
+            ('{"version": true}', "version must be 1"),  # Python takes both for 1.
+            ('{"version": 1.0}', "version must be 1"),
             ('{"version": 1, "project": {}}', 'unknown key "project"'),
             ('{"version": 1, "defaults": []}', "defaults must be an object"),
             ('{"version": 1, "projects": []}', "projects must be an object"),
@@ -614,12 +616,14 @@ class AppliedTests(StateTests):
 
     def test_a_record_that_is_not_for_this_project_is_refused(self):
         settings.save_applied(self.root, "p", self.record)
-        for record in ({**self.record, "project": "q"}, {**self.record, "version": 2}, {}):
+        versions = [{**self.record, "version": version} for version in (2, True, 1.0)]
+        for record in ({**self.record, "project": "q"}, *versions, {}):
             with self.subTest(record=record):
                 with self.assertRaisesRegex(files.Issue, "not applied to p"):
                     settings.save_applied(self.root, "p", record)
                 self.assertEqual(settings.load_applied(self.root, "p"), self.record)
-        texts = [json.dumps({**self.record, "project": "q"}), '{"version": 2}', "[]", "null", "{"]
+        texts = [json.dumps({**self.record, "project": "q"}), "[]", "null", "{"]
+        texts += map(json.dumps, versions)
         # Deep enough to exhaust the checks, not the JSON reader.
         nested = "[" * 600 + "]" * 600
         texts.append(json.dumps({**self.record, "settings": {"worker": "deep"}}).replace('"deep"', nested))
