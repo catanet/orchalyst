@@ -889,6 +889,40 @@ class OverrideTests(Case):
                 self.assertEqual(self.h.p, ready)
                 self.assertIsNone(self.saved())
 
+    def test_a_switch_that_fails_after_the_override_is_saved_says_what_is_not(self):
+        """The override is in config.json by then, so "settings unchanged" would be wrong."""
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        self.assertEqual(core.setup(self.args), 0)
+        ready = self.h.project("p")
+        busy, queued = core.ChatBusy("Chat is busy."), None
+        deferred, wait = "Idle chat deferred (busy).", "Wait for the chat switch before retrying."
+        for model, change, switch, result in (
+            ("claude-opus-5-5", {"effort": "high"}, busy, f"settings saved and verified. {deferred}"),
+            ("claude-opus-5-5", {"approval": "keep"}, busy, f"Project settings unchanged. {deferred}"),
+            # The switch comes first where it could change the saved model.
+            ("opus", {"effort": "high"}, busy, f"Project settings not saved. {deferred}"),
+            ("opus", {"effort": "high"}, queued, f"Project settings not saved. {wait}"),
+        ):
+            self.h.p = copy.deepcopy(ready)
+            self.h.p["config"]["orchestrator"]["agentConfig"]["model"] = model
+            self.h.live["effort"] = "high"
+            (core.ROOT / "config.json").unlink(missing_ok=True)
+            self.args.change = Edit(roles={"worker": change})
+            self.output.truncate(self.output.seek(0))
+            with (
+                self.subTest(result),
+                patch.object(self.h, "catalog", return_value=(models, [])),
+                patch.object(self.h, "cli", side_effect=switch),
+            ):
+                self.assertEqual(core.setup(self.args), 1)
+                self.assertEqual(self.saved(), {"worker": change})
+                lines = self.output.getvalue().splitlines()
+                saved = lines.index(f"  override saved in {core.ROOT / 'config.json'}")
+                self.assertIn("  " + result, lines[saved:])
+                for line in lines[saved:]:
+                    self.assertNotRegex(line, "^  settings (unchanged|not saved)")
+
     def test_an_apply_that_waits_for_a_switch_saves_no_override(self):
         with patch.object(self.h, "cli"):
             self.assertEqual(core.setup(self.args), 1)
