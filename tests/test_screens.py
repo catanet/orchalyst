@@ -43,6 +43,39 @@ class ScreenTests(unittest.TestCase):
             self.assertIn((label, ""), preview.lines)
             self.assertIn((label, ""), confirm.lines)
 
+    def test_every_change_that_turns_bypass_on_is_a_warning(self):
+        """The engine's lines can say where a mode comes from, before and after the change."""
+        auto, bypass = "auto", "bypass-permissions"
+
+        def config(shared, orchestrator, worker):
+            return {
+                "agentConfig": {"permissions": shared},
+                "orchestrator": {"agentConfig": {"permissions": orchestrator}},
+                "worker": {"agentConfig": {"permissions": worker}},
+            }
+
+        for old, new, lines in (
+            (("", auto, auto), ("", auto, bypass), ["WARNING: worker approval auto -> bypass-permissions"]),
+            ((bypass, auto, "default"), (bypass, auto, ""), [
+                "WARNING: worker approval default -> bypass-permissions (project-wide)",
+            ]),
+            (("", "", ""), ("", bypass, ""), [
+                "WARNING: orchestrator approval unset -> bypass-permissions",
+                "WARNING: worker approval unset -> bypass-permissions (from the orchestrator)",
+            ]),
+            ((bypass, "", ""), (bypass, bypass, bypass), [
+                "orchestrator approval bypass-permissions (project-wide) -> bypass-permissions",
+                "worker approval bypass-permissions (project-wide) -> bypass-permissions",
+            ]),
+            (("", bypass, bypass), ("", bypass, auto), ["worker approval bypass-permissions -> auto"]),
+            (("", auto, auto), ("", auto, "default"), ["worker approval auto -> default"]),
+        ):
+            with self.subTest(old=old, new=new):
+                shown = [screens.change_line(line) for line in core.changes(config(*old), config(*new))]
+                self.assertEqual(shown, [
+                    (line, "warn" if line.startswith("WARNING: ") else "") for line in lines
+                ])
+
     def test_restore_names_backup_date_and_warns_when_review_triggers_turn_on(self):
         fixture = Fixture()
         fixture.p["config"].update(autoReview=False, workersRequestReview=False)
@@ -101,22 +134,68 @@ class ScreenTests(unittest.TestCase):
                 (hint,) = (line for line, style in page.lines if style == "muted")
                 self.assertTrue(hint.startswith(remedy))
 
-    def test_apply_failure_reports_written_backup(self):
-        fixture = Fixture()
+    def test_a_backup_the_engine_refuses_shows_where_to_choose_another(self):
+        remedy = ("Choose a readable backup from Restore a backup on this host.", "muted")
         with tempfile.TemporaryDirectory() as temp, patch.object(
             core, "ROOT", Path(temp)
-        ), patch.object(core, "Host", return_value=fixture), patch.object(
-            core, "write_config", side_effect=core.Issue("Synthetic write refused.")
+        ), patch.object(core, "Host", return_value=Fixture()):
+            (core.ROOT / "backups").mkdir()
+            for name in ("backups/p-20261202T012345123456Z.json", "elsewhere.json"):
+                path = core.ROOT / name
+                path.write_text("{", encoding="utf-8")
+                entry = screens.Entry("Backup", "", "preview", ("p", str(path)))
+                with self.subTest(name=name):
+                    with self.assertRaises(screens.SetupFailure) as refused:
+                        screens.open_page(entry)
+                    page = screens.error_page(refused.exception, entry)
+                    self.assertEqual(page.lines, [(str(refused.exception), "warn"), remedy])
+
+    def test_a_refused_preview_shows_the_notes_that_explain_it(self):
+        notes = [
+            "codex: call agent.models: not signed in (exit 1)",
+            "Unverified families: astra, sol, terra",
+        ]
+        fixture = Fixture()
+        claude = {name: m for name, m in catalog().items() if m["agent"] == "claude-code"}
+        entry = screens.Entry("p", "", "preview", ("p", None))
+        with temp_env(), patch.object(core, "Host", return_value=fixture), patch.object(
+            fixture, "catalog", return_value=(claude, notes)
         ):
-            preview = screens.preview("p")
-            confirmation = screens.open_page(preview.items[-1])
-            apply = confirmation.items[-1]
-            with self.assertRaises(screens.ApplyFailure) as failure:
-                screens.open_page(apply)
-            error = screens.error_page(failure.exception, apply)
-            (backup,) = (Path(temp) / "backups").glob("*.json")
-            self.assertEqual(error.title, "Unable to complete")
-            self.assertIn(("Backup written: " + str(backup), "warn"), error.lines)
+            with self.assertRaises(screens.SetupFailure) as refused:
+                screens.open_page(entry)
+        page = screens.error_page(refused.exception, entry)
+        self.assertIn("worker: codex does not offer astra at max.", str(refused.exception))
+        self.assertEqual(
+            page.lines, [(text, "warn") for text in (str(refused.exception), *notes)]
+        )
+
+    def test_apply_failure_reports_the_backup_and_notes_but_no_planned_setting(self):
+        note = "AGENTS.md points outside the project. Not inspected."
+        fixture = Fixture()
+        for cause in (core.Issue("Synthetic write refused."), OSError("Synthetic failure.")):
+            name = type(cause).__name__
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp, patch.object(
+                core, "ROOT", Path(temp)
+            ), patch.object(core, "Host", return_value=fixture), patch.object(
+                fixture, "catalog", return_value=(catalog(), [note])
+            ), patch.object(core, "write_config", side_effect=cause):
+                preview = screens.preview("p")
+                confirmation = screens.open_page(preview.items[-1])
+                apply = confirmation.items[-1]
+                with self.assertRaises(screens.SetupFailure) as failure:
+                    screens.open_page(apply)
+                error = screens.error_page(failure.exception, apply)
+                (backup,) = (Path(temp) / "backups").glob("*.json")
+                planned = [line for line, _ in preview.lines if line.startswith("Bypass permissions")]
+                self.assertTrue(planned)
+                self.assertEqual(error.title, "Unable to complete")
+                reason = str(cause) if name == "Issue" else name
+                self.assertTrue(error.lines[0][0].startswith(reason), error.lines[0])
+                self.assertEqual(error.lines[1:], [
+                    (note, "warn"),
+                    ("Backup written: " + str(backup), "warn"),
+                    ("Check current settings before retrying or restoring.", "muted"),
+                ])
 
     def test_apply_heading_reflects_setup_and_restore_status(self):
         for action in ("setup", "restore"):
@@ -201,7 +280,8 @@ class ScreenTests(unittest.TestCase):
         cases = (
             ("restore waiting for a switch", queued_restore,
              "Settings not saved. Wait for the chat switch before retrying.",
-             ("WARNING: Auto review PRs: on", "WARNING: Workers request a built-in review: on")),
+             ("WARNING: Auto review PRs: on", "WARNING: Workers request a built-in review: on",
+              "applied record removed")),
             ("setup deferred at preflight", busy_at_preflight,
              "Settings unchanged. Idle chat deferred (busy).",
              ("Auto review PRs: off", "Workers request a built-in review: off",
@@ -238,6 +318,28 @@ class ScreenTests(unittest.TestCase):
                 else:
                     self.assertFalse([line for line in text if "idle chat p-1" in line])
 
+    def test_a_restore_that_changes_only_the_applied_record_can_be_applied(self):
+        fixture = Fixture()
+        original = json.loads(json.dumps(fixture.p["config"]))
+        question = "Save these changes on this host?"
+        with temp_env(), patch.object(core, "Host", return_value=fixture):
+            confirm = screens.open_page(screens.preview("p").items[-1])
+            self.assertEqual(confirm.lines[0], (question + " A private backup will be created.", "warn"))
+            screens.open_page(confirm.items[-1])
+            (backup,) = (core.ROOT / "backups").glob("*.json")
+            fixture.p["config"] = original
+            preview = screens.preview("p", str(backup))
+            confirm = screens.open_page(preview.items[-1])
+            receipt = screens.open_page(confirm.items[-1])
+            self.assertIsNone(settings.load_applied(core.ROOT, "p"))
+            # The project did not change, so no backup was written or promised.
+            self.assertEqual(list((core.ROOT / "backups").glob("*.json")), [backup])
+        self.assertEqual(confirm.lines[0], (question, "warn"))
+        self.assertEqual(receipt.title, "Saved  /  p")
+        for page in (preview, confirm, receipt):
+            self.assertIn(("applied record removed", ""), page.lines)
+        self.assertIn(("No changes to the project", ""), receipt.lines)
+
     def test_receipt_warns_when_a_restore_turns_a_review_trigger_on(self):
         def restore(args, buf, *, on_start=None):
             buf.write("p restore APPLY\n  workersRequestReview = True\n  verified complete project config\n")
@@ -262,15 +364,17 @@ class ScreenTests(unittest.TestCase):
             confirm = screens.open_page(preview.items[-1])
             receipt = screens.open_page(confirm.items[-1])
         self.assertEqual(receipt.title, "Saved  /  p")
-        note = (
-            "Bypass permissions lets agents act without asking you. It is orchalyst's built-in "
-            "default. To change it: orchalyst config --project p --worker --approval default"
+        meaning = (
+            "Bypass permissions lets agents act without asking you. It is orchalyst's built-in default. "
         )
-        for page in (preview, confirm, receipt):
+        command = "orchalyst config --project p --worker --approval"
+        keep = f"To leave approvals as they are: {command} keep"
+        change = f"To change it: {command} default, then run setup again."
+        for page, advice in ((preview, keep), (confirm, keep), (receipt, change)):
             with self.subTest(page.title):
                 self.assertIn(("WARNING: worker approval auto -> bypass-permissions", "warn"), page.lines)
                 self.assertIn(("orchestrator approval bypass-permissions -> default", ""), page.lines)
-                self.assertIn((note, "warn"), page.lines)
+                self.assertIn((meaning + advice, "warn"), page.lines)
 
 
 class DetailTests(unittest.TestCase):
@@ -301,7 +405,9 @@ class DetailTests(unittest.TestCase):
         ])
 
     def test_details_do_not_guess_the_settings_of_another_host(self):
-        lines = screens.detail("wsl:demo", self.inspected(EMPTY), False).lines
+        remote = self.inspected(EMPTY)
+        del remote["settings"]  # The engine leaves out what it cannot read from here.
+        lines = screens.detail("wsl:demo", remote, False).lines
         start = lines.index(("ORCHALYST SETTINGS", "accent"))
         self.assertEqual(lines[start + 1 : lines.index(("ACTIVE COORDINATORS", "accent"))], [
             ("This host keeps its own settings. Run orchalyst there to see them.", "muted"),
@@ -311,20 +417,20 @@ class DetailTests(unittest.TestCase):
 class ModelPageTests(unittest.TestCase):
     """What runs where no project has its own settings."""
 
-    def lines(self, *changes, missing=()):
+    def lines(self, *changes, missing=(), notes=()):
         config = EMPTY
         for pid, change in changes:
             config = settings.edit(config, pid, change)
         models = {key: model for key, model in catalog().items() if model["id"] not in missing}
         host = Fixture()
-        with temp_env(), patch.object(host, "catalog", return_value=(models, [])), patch.object(
+        with temp_env(), patch.object(host, "catalog", return_value=(models, notes)), patch.object(
             core, "Host", return_value=host
         ):
             settings.save(core.ROOT, config, EMPTY)
             return screens.model_page().lines
 
     def tiers(self, lines):
-        start = next(i for i, line in enumerate(lines[1:], 1) if line[1] == "accent")
+        start = [i for i, (_, style) in enumerate(lines) if style == "accent"][1]
         return [text for text, _ in lines[start:-1]]
 
     def test_built_in_settings_name_the_exact_models(self):
@@ -360,6 +466,18 @@ class ModelPageTests(unittest.TestCase):
         self.assertIn(("worker: codex does not offer astra at max.", "warn"), lines)
         self.assertEqual(self.tiers(lines), [
             "EVERY TASK", "No verified model available. Ask before delegating.",
+        ])
+
+    def test_an_agent_without_a_catalog_is_a_warning_only_if_the_settings_use_it(self):
+        codex = {model["id"] for model in catalog().values() if model["agent"] == "codex"}
+        notes = ("codex: not signed in (exit 1)", "Unverified families: astra, sol, terra")
+        lines = self.lines(missing=codex, notes=notes)
+        self.assertEqual(lines[:2], [(note, "warn") for note in notes])
+        lines = self.lines((None, Edit(only="opus")), missing=codex, notes=notes)
+        self.assertEqual([text for text, style in lines if style == "warn"], [])
+        self.assertEqual(lines[-3:-1], [
+            ("codex: not signed in (exit 1). The settings do not use it.", "muted"),
+            ("Unverified families that the settings do not use: astra, sol, terra", "muted"),
         ])
 
 

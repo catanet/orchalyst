@@ -13,8 +13,9 @@ import hashlib
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
-from .files import Issue, check_path, read_private, remove_private, replace_private
+from .files import Issue, check_path, hold_lock, read_private, remove_private, replace_private
 
 FAMILIES = {
     "complex": ("astra", "opus"),
@@ -34,6 +35,7 @@ LEVELS = {
     "standard": ("low", "medium", "high"),
     "mechanical": ("low", "minimal", "none"),
 }
+PROFILES = ("adaptive", "inherit", "relay")
 ALL_ROLES = ("orchestrator", "worker", "reviewer")
 FIELDS = ("agent", "model", "effort", "approval")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -105,6 +107,11 @@ def pinned(model: str) -> bool:
     return model not in AGENTS
 
 
+def normalized(model: str) -> str:
+    """Write a family name in lowercase, so Opus is not taken for an exact ID. Keep an ID as it is."""
+    return model.lower() if model.lower() in AGENTS else model
+
+
 def only_keys(value, keys, where):
     if not isinstance(value, dict):
         raise Issue(f"{where} must be an object.")
@@ -119,7 +126,10 @@ def one_of(value, choices, where):
 
 
 def check_layer(layer, where):
-    """Refuse a key, a value or half of a pair that resolve() would have to guess about."""
+    """Refuse a key, a value or half of a pair that resolve() would have to guess about.
+
+    It also puts family names in lowercase, so that every layer has one spelling.
+    """
     only_keys(layer, (*ALL_ROLES, "mode", "prefer"), where)
     for role in ALL_ROLES:
         fields, name = layer.get(role, {}), f"{where}.{role}"
@@ -131,6 +141,7 @@ def check_layer(layer, where):
             one_of(agent, tuple(MAIN_FAMILY), name + ".agent")
             if not isinstance(model, str) or not re.fullmatch(MODEL, model):
                 raise Issue(f"{name}.model must be a family or an exact model ID.")
+            model = fields["model"] = normalized(model)
             if AGENTS.get(family(model) or "", agent) != agent:
                 raise Issue(f"{name}: {agent} does not run {model}.")
         for key, choices in (("effort", EFFORTS), ("approval", APPROVALS)):
@@ -162,18 +173,28 @@ def load(root: Path) -> dict:
         for pid, layer in config["projects"].items():
             check_layer(layer, f"projects.{pid}")
     except Issue as exc:
-        raise Issue(f"{exc} Correct {file}, or remove it to use the built-in defaults.") from None
+        raise Issue(
+            f"{exc} Correct {file}, or move it aside to use the built-in defaults, which turn on "
+            "Bypass permissions."
+        ) from None
     return config
 
 
 def save(root: Path, config: dict, previous: dict) -> None:
     """Replace config.json, only while it still holds what load() returned as previous."""
+    file = root / CONFIG
+    remedy = "Nothing was saved. Run the command again."
+
+    def busy(fd):
+        return f"Another orchalyst command is saving settings. {remedy}"
 
     def unchanged():
         if load(root) != previous:
-            raise Issue("The settings changed since they were read. Nothing was saved. Try again.")
+            raise Issue(f"The settings changed since they were read. {remedy}")
 
-    replace_private(root / CONFIG, config, unchanged)
+    # Without the lock, another save could land between the comparison and the replacement.
+    with hold_lock(file.with_suffix(".lock"), "settings", busy):
+        replace_private(file, config, unchanged)
 
 
 def resolve(config: dict, pid: str | None = None) -> Settings:
@@ -228,10 +249,14 @@ def edit(config: dict, pid: str | None, change: Edit) -> dict:
         layer.pop("prefer", None)
 
     roles = {role: dict(fields) for role, fields in change.roles.items()}
+    for fields in roles.values():
+        if "model" in fields:
+            fields["model"] = normalized(fields["model"])
     if change.only:
+        only = normalized(change.only)
         worker = roles.setdefault("worker", {})
-        if worker.setdefault("model", change.only) != change.only:
-            raise Issue(f"--only {change.only} and the worker model {worker['model']} differ.")
+        if worker.setdefault("model", only) != only:
+            raise Issue(f"--only {only} and the worker model {worker['model']} differ.")
         layer.update(mode="only", prefer="")
     elif change.prefer:
         worker = roles.setdefault("worker", {})
@@ -298,9 +323,45 @@ def applied_file(root, pid):
     return root / ("applied-" + hashlib.sha256(pid.encode("utf-8")).hexdigest() + ".json")
 
 
-def valid_applied(record: object, pid: str) -> bool:
-    """Whether this is a record of settings applied to this project, in a known version."""
-    return isinstance(record, dict) and record.get("version") == 1 and record.get("project") == pid
+def valid_applied(record: Any, pid: str) -> bool:
+    """Whether setup could have written this record for this project, in a known version.
+
+    A backup holds a record too, and anyone can edit that, so its values are checked like
+    those in config.json.
+    """
+    try:
+        held, targets, choices = record["settings"], record["targets"], record["choices"]
+        routes = [route for tier in FAMILIES for route in choices[tier]]
+        # The settings, the targets and each route fit in a layer, which has the checks.
+        layers = [{key: held[key] for key in held if key != "sources"}, targets]
+        layers += [
+            {"worker": {"agent": agent, "model": model, "effort": effort}}
+            for agent, model, efforts in routes
+            for effort in efforts
+        ]
+        for layer in layers:
+            check_layer(copy.deepcopy(layer), "The record")
+        roles = [*(held[name] for name in ALL_ROLES), *targets.values()]
+        exact = [role["model"] for role in targets.values()] + [model for _, model, _ in routes]
+        sources = resolve({"defaults": {}, "projects": {}}).sources  # One for each value.
+        return (
+            record["version"] == 1
+            and record["project"] == pid
+            and re.fullmatch("[a-f0-9]{64}", record["rootHash"]) is not None
+            and re.fullmatch(r"\d+(\.\d+)*", record["policy"]) is not None
+            and record.get("profile", PROFILES[0]) in PROFILES
+            and "mode" in held
+            and held["sources"].keys() == sources.keys()
+            and all(value in ("project", "defaults", "built-in") for value in held["sources"].values())
+            and targets.keys() == set(ALL_ROLES)  # Setup stops when one is missing.
+            and all(len(role) == len(FIELDS) for role in roles)
+            and all(map(pinned, exact))
+            and choices.keys() == FAMILIES.keys()
+            and all(isinstance(choices[tier], list) for tier in FAMILIES)
+            and all(isinstance(efforts, list) and efforts for _, _, efforts in routes)
+        )
+    except (Issue, AttributeError, KeyError, RecursionError, TypeError, ValueError):
+        return False  # It does not even have the shape of a record.
 
 
 def load_applied(root: Path, pid: str) -> dict | None:
@@ -312,7 +373,7 @@ def load_applied(root: Path, pid: str) -> dict | None:
         if record is not None and not valid_applied(record, pid):
             raise Issue(f"{file} does not record settings applied to {pid}.")
     except Issue as exc:
-        raise Issue(f"{exc} Remove it, then run setup.") from None
+        raise Issue(f"{exc} Remove it, then try again.") from None
     return record
 
 

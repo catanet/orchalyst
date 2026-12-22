@@ -36,11 +36,14 @@ class Case(unittest.TestCase):
     def backup(self):
         return next(core.ROOT.glob("backups/*.json"))
 
-    def restore(self, source=None, align=True):
+    def newest(self):
+        return max(core.ROOT.glob("backups/*.json"), key=lambda path: path.name)
+
+    def restore(self, source=None, align=True, apply=True):
         return core.setup(
             argparse.Namespace(
                 project="p", action="restore", backup=str(source or self.backup()),
-                apply=True, align_idle=align,
+                apply=apply, align_idle=align,
             )
         )
 
@@ -519,6 +522,44 @@ class RecoveryTests(Case):
         self.assertEqual(self.restore(), 0)
         self.assert_original()
 
+    def test_a_switch_can_save_the_first_setting_of_an_empty_project(self):
+        # Syncing the alias also brings the daemon's empty sections. Nobody else edited the project.
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        self.h.p["config"] = {}
+
+        def switch(*args):
+            self.h.live["effort"] = args[-1]
+            self.h.p["config"] = {
+                "agentConfig": {}, "worker": {"agentConfig": {}},
+                "orchestrator": {"agent": "claude-code", "agentConfig": {"model": "opus"}},
+            }
+
+        with (
+            patch.object(self.h, "catalog", return_value=(models, [])),
+            patch.object(self.h, "cli", side_effect=switch) as cli,
+        ):
+            self.assertEqual(core.setup(self.args), 0)
+        cli.assert_called_once_with("session", "switch", "p-1", "--effort", "xhigh")
+        self.assertEqual(core.saved(self.h.p["config"], "orchestrator"), self.goal)
+
+    def test_a_timeout_after_the_first_save_reports_it_as_written(self):
+        self.h.p["config"] = {}
+        call = self.h.call
+
+        def timeout(action, **kw):
+            result = call(action, **kw)
+            if action == "project.configure":
+                self.h.p["config"].update(agentConfig={}, trackerIntake={})
+                raise subprocess.TimeoutExpired("ao", 18)
+            return result
+
+        with (
+            patch.object(self.h, "call", side_effect=timeout),
+            self.assertRaisesRegex(core.Issue, r"^TimeoutExpired\. Project settings written\.$"),
+        ):
+            core.setup(self.args)
+
     def test_configure_error_with_unexpected_managed_state_protects_new_edits(self):
         call = self.h.call
 
@@ -656,29 +697,92 @@ class SettingsTests(Case):
         self.assert_original()
         self.assertEqual(written(core.ROOT), ["config.json"])
 
-    def test_a_change_to_bypass_is_explained_with_the_command_that_changes_it(self):
+    def test_a_preview_explains_bypass_with_the_command_that_leaves_approvals_alone(self):
         def notes():
             return [line for line in self.preview() if "without asking" in line]
 
         meaning = "note: Bypass permissions lets agents act without asking you. "
         # A project's own setting beats the one for every project, so only naming it always works.
-        command = "To change it: orchalyst config --project p"
+        command = "To leave approvals as they are: orchalyst config --project p"
         both = (
             meaning + "It is orchalyst's built-in default. " + command
-            + " --worker --approval default --orchestrator --approval default"
+            + " --worker --approval keep --orchestrator --approval keep"
         )
         self.assertEqual(notes(), [both])
         # The coordinator still gets it from the built-in default.
         self.configure(Edit(roles={"worker": {"approval": "bypass-permissions"}}))
         self.assertEqual(notes(), [both])
         self.configure(Edit(roles={"orchestrator": {"approval": "default"}}))
-        self.assertEqual(notes(), [meaning + command + " --worker --approval default"])
-        self.configure(Edit(roles={"worker": {"approval": "default"}}))
+        self.assertEqual(notes(), [meaning + command + " --worker --approval keep"])
+        self.configure(Edit(roles={"worker": {"approval": "keep"}}))
         self.assertEqual(notes(), [])
         self.configure(Edit(roles={"reviewer": {"approval": "bypass-permissions"}}), "p")
-        self.assertEqual(notes(), [meaning + command + " --reviewer --approval default"])
+        self.assertEqual(notes(), [meaning + command + " --reviewer --approval keep"])
         self.h.p["config"]["reviewers"][0]["agentConfig"] = {"permissions": "bypass-permissions"}
         self.assertEqual(notes(), [])
+
+    def test_the_preview_names_the_approval_in_effect_and_where_it_comes_from(self):
+        def approvals():
+            return [x for x in self.preview() if " approval " in x and not x.startswith("note")]
+
+        config = self.h.p["config"]
+        # What `ao project set-config --permission` saves.
+        config.update(worker={}, agentConfig={"permissions": "default"})
+        self.assertEqual(approvals(), [
+            "orchestrator approval default (project-wide) -> bypass-permissions",
+            "worker approval default (project-wide) -> bypass-permissions",
+        ])
+        # The mode stays the same, but from now on each role has its own.
+        config["agentConfig"]["permissions"] = "bypass-permissions"
+        self.assertEqual(approvals(), [
+            "orchestrator approval bypass-permissions (project-wide) -> bypass-permissions",
+            "worker approval bypass-permissions (project-wide) -> bypass-permissions",
+        ])
+        self.assertNotIn("without asking", self.output.getvalue())
+
+    def test_a_worker_that_follows_the_orchestrator_onto_bypass_is_named(self):
+        self.h.p["config"]["worker"] = {}
+        self.configure(Edit(roles={"worker": {"approval": "keep"}}))
+        lines = self.preview()
+        self.assertIn("orchestrator approval unset -> bypass-permissions", lines)
+        self.assertIn("worker approval unset -> bypass-permissions (from the orchestrator)", lines)
+        (note,) = [line for line in lines if "without asking" in line]
+        # Only the orchestrator's keep helps here. The worker has it already.
+        self.assertIn("built-in default", note)
+        self.assertTrue(note.endswith(" --worker --approval keep --orchestrator --approval keep"), note)
+        self.output.truncate(self.output.seek(0))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertIn(
+            " --worker --approval default --orchestrator --approval default, then run setup again.\n",
+            self.output.getvalue(),
+        )
+        self.assertNotIn("permissions", self.h.p["config"]["worker"]["agentConfig"])
+        self.assertEqual([x for x in self.preview() if "pproval" in x], [])
+
+    def test_an_apply_that_turns_on_bypass_says_how_to_change_it(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertIn(
+            "  note: Bypass permissions lets agents act without asking you. "
+            "It is orchalyst's built-in default. To change it: orchalyst config --project p "
+            "--worker --approval default --orchestrator --approval default, then run setup again.\n",
+            self.output.getvalue(),
+        )
+
+    def test_setup_says_that_it_leaves_several_reviewers_alone(self):
+        entries = [{"harness": "codex"}, {"harness": "claude-code"}]
+        self.h.p["config"]["reviewers"] = copy.deepcopy(entries)
+        note = "note: More than one reviewer. Setup leaves that list alone. Keep one to manage it."
+        self.args.change = Edit(roles={"reviewer": {"effort": "high"}})
+        for step in ("the first apply", "an apply without changes"):
+            with self.subTest(step):
+                self.assertIn(note, self.preview())
+                self.output.truncate(self.output.seek(0))
+                self.assertEqual(core.setup(self.args), 0)
+                self.assertIn(f"  {note}\n", self.output.getvalue())
+                self.assertEqual(self.h.p["config"]["reviewers"], entries)
+        self.output.truncate(self.output.seek(0))
+        self.assertEqual(self.restore(), 0)
+        self.assertNotIn("More than one reviewer", self.output.getvalue())
 
 
 class OverrideTests(Case):
@@ -785,6 +889,40 @@ class OverrideTests(Case):
                 self.assertEqual(self.h.p, ready)
                 self.assertIsNone(self.saved())
 
+    def test_a_switch_that_fails_after_the_override_is_saved_says_what_is_not(self):
+        """The override is in config.json by then, so "settings unchanged" would be wrong."""
+        models = catalog()
+        models["opus"]["verifiedAlias"] = "opus"
+        self.assertEqual(core.setup(self.args), 0)
+        ready = self.h.project("p")
+        busy, queued = core.ChatBusy("Chat is busy."), None
+        deferred, wait = "Idle chat deferred (busy).", "Wait for the chat switch before retrying."
+        for model, change, switch, result in (
+            ("claude-opus-5-5", {"effort": "high"}, busy, f"settings saved and verified. {deferred}"),
+            ("claude-opus-5-5", {"approval": "keep"}, busy, f"Project settings unchanged. {deferred}"),
+            # The switch comes first where it could change the saved model.
+            ("opus", {"effort": "high"}, busy, f"Project settings not saved. {deferred}"),
+            ("opus", {"effort": "high"}, queued, f"Project settings not saved. {wait}"),
+        ):
+            self.h.p = copy.deepcopy(ready)
+            self.h.p["config"]["orchestrator"]["agentConfig"]["model"] = model
+            self.h.live["effort"] = "high"
+            (core.ROOT / "config.json").unlink(missing_ok=True)
+            self.args.change = Edit(roles={"worker": change})
+            self.output.truncate(self.output.seek(0))
+            with (
+                self.subTest(result),
+                patch.object(self.h, "catalog", return_value=(models, [])),
+                patch.object(self.h, "cli", side_effect=switch),
+            ):
+                self.assertEqual(core.setup(self.args), 1)
+                self.assertEqual(self.saved(), {"worker": change})
+                lines = self.output.getvalue().splitlines()
+                saved = lines.index(f"  override saved in {core.ROOT / 'config.json'}")
+                self.assertIn("  " + result, lines[saved:])
+                for line in lines[saved:]:
+                    self.assertNotRegex(line, "^  settings (unchanged|not saved)")
+
     def test_an_apply_that_waits_for_a_switch_saves_no_override(self):
         with patch.object(self.h, "cli"):
             self.assertEqual(core.setup(self.args), 1)
@@ -852,12 +990,25 @@ class AppliedRecordTests(Case):
             "project": "p",
             "rootHash": core.digest(self.original["path"]),
             "policy": "1.1",
+            "profile": "adaptive",
             "settings": settings.as_dict(settings.resolve(settings.load(core.ROOT), "p")),
             "targets": targets,
             "choices": {
                 tier: [["claude-code", "claude-opus-5-5", ["max"]]] for tier in core.FAMILIES
             },
         })
+
+    def test_the_record_names_the_profile_of_the_saved_instructions(self):
+        for profile, rules in (
+            ("adaptive", "Keep this."),
+            ("inherit", "A spawn names no agent."),
+            ("relay", "You are a relay, not a coordinator."),
+        ):
+            with self.subTest(profile):
+                self.h.p["config"]["orchestratorRules"] = rules
+                self.assertEqual(core.setup(self.args), 0)
+                self.assertEqual(self.record()["profile"], profile)
+                self.assertIn(f"orchalyst 1.1 / {profile}\n", self.h.p["config"]["orchestratorRules"])
 
     def test_an_apply_without_changes_repairs_the_record_only_when_needed(self):
         self.assertEqual(core.setup(self.args), 0)
@@ -866,16 +1017,18 @@ class AppliedRecordTests(Case):
         with patch.object(settings, "save_applied") as save:
             self.assertEqual(core.setup(self.args), 0)
         save.assert_not_called()
-        settings.save_applied(core.ROOT, "p", None)
-        self.args.apply = False
-        core.setup(self.args)
-        self.assertIsNone(self.record())
-        self.args.apply = True
-        self.assertEqual(core.setup(self.args), 0)
-        self.assertEqual(self.record(), first)
+        for held in (None, {key: value for key, value in first.items() if key != "profile"}):
+            settings.save_applied(core.ROOT, "p", held)
+            self.args.apply, self.args.preview_id = False, None
+            core.setup(self.args)
+            self.assertEqual(self.record(), held)
+            self.args.apply = True
+            self.assertEqual(core.setup(self.args), 0)
+            self.assertEqual(self.record(), first)
         # A new Sonnet changes what workers may use, though not the project's own settings.
         models = catalog()
         models["sonnet"] = models["claude-sonnet-5-6"] = {**models["sonnet"], "id": "claude-sonnet-5-6"}
+        self.args.preview_id = None
         with patch.object(self.h, "catalog", return_value=(models, [])):
             self.assertEqual(core.setup(self.args), 0)
         self.assertEqual(self.record()["choices"]["standard"][1][1], "claude-sonnet-5-6")
@@ -974,9 +1127,220 @@ class AppliedRecordTests(Case):
         self.h.p = copy.deepcopy(self.original)
         self.h.live.update(model=self.selection[1], effort=self.selection[2])
         self.assertIsNotNone(self.record())
-        self.assertEqual(self.restore(align=False), 0)
-        self.assertIn("no settings changes", self.output.getvalue())
+        args = self.restoring(self.newest())
+        self.assertEqual(core.setup(args), 0)
+        self.assertTrue(args.changed)  # So the app offers to apply it.
+        args.apply = True
+        self.assertEqual(core.setup(args), 0)
+        lines = self.output.getvalue().splitlines()
+        self.assertEqual(lines.count("  applied record removed"), 2)
+        self.assertEqual(lines.count("  no changes to the project"), 2)
         self.assertIsNone(self.record())
+        args = self.restoring(self.newest())
+        self.assertEqual(core.setup(args), 0)
+        self.assertFalse(args.changed)
+        self.assertEqual(self.output.getvalue().splitlines()[-1], "  no settings changes")
+
+    def restoring(self, file):
+        return argparse.Namespace(
+            project="p", action="restore", backup=str(file), apply=False, align_idle=False
+        )
+
+    def record_lines(self, file):
+        """What the preview of a restore says about the record."""
+        shown = self.preview(**vars(self.restoring(file)))
+        return [line for line in shown if line.startswith("applied record")]
+
+    def test_a_restore_preview_shows_what_changes_in_the_record(self):
+        opus, astra = "claude-code/claude-opus-5-5/max", "codex/gpt-6.3-astra/max"
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.record_lines(self.newest()), ["applied record removed"])
+        self.configure(Edit(only="opus"))
+        self.assertNotIn("applied record", "\n".join(self.preview()))
+        self.assertEqual(core.setup(self.args), 0)
+        file = self.newest()
+        self.assertEqual(self.record_lines(file), [
+            f"applied record worker {opus} -> {astra}",
+            "applied record mode only -> by-task",
+            "applied record worker models claude-opus-5-5 -> claude-haiku-5-5, claude-opus-5-5, "
+            "claude-sonnet-5-5, gpt-6.1-terra, gpt-6.2-sol, gpt-6.3-astra",
+        ])
+        # Anyone can edit a backup, so a value that no setup left there shows too.
+        backup = json.loads(file.read_text())
+
+        def edited(**parts):
+            backup["applied"] = {**self.record(), **parts}
+            file.write_text(json.dumps(backup))
+            return self.record_lines(file)
+
+        targets = self.record()["targets"]
+        targets["worker"]["approval"] = "auto"
+        self.assertEqual(edited(targets=targets, profile="inherit"), [
+            "applied record worker approval bypass-permissions -> auto",
+            "applied record profile adaptive -> inherit",
+        ])
+        self.assertEqual(edited(policy="1.0"), ["applied record updated"])
+        self.assertEqual(edited(), [])
+        settings.save_applied(core.ROOT, "p", None)
+        self.assertEqual(self.record_lines(file), [
+            "applied record orchestrator unset -> claude-code/claude-opus-5-5/xhigh",
+            "applied record orchestrator approval unset -> bypass-permissions",
+            f"applied record worker unset -> {opus}",
+            "applied record worker approval unset -> bypass-permissions",
+            f"applied record reviewer unset -> {opus}",
+            "applied record reviewer approval unset -> keep",
+            "applied record mode unset -> only",
+            "applied record worker models unset -> claude-opus-5-5",
+            "applied record profile unset -> adaptive",
+        ])
+
+    def test_a_record_changed_after_the_restore_preview_is_refused(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.configure(Edit(roles={"worker": {"effort": "high"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        file, held, ready = self.newest(), self.record(), self.h.project("p")
+        backup, other = json.loads(file.read_text()), self.record()
+        other["targets"]["worker"]["approval"] = "auto"
+
+        def edit_the_backup():
+            file.write_text(json.dumps({**backup, "applied": other}))
+
+        def edit_the_record():
+            settings.save_applied(core.ROOT, "p", other)
+
+        for edit in (edit_the_backup, edit_the_record):
+            with self.subTest(edit.__name__):
+                file.write_text(json.dumps(backup))
+                settings.save_applied(core.ROOT, "p", held)
+                args = self.restoring(file)
+                self.assertEqual(core.setup(args), 0)
+                edit()
+                args.apply = True
+                with self.assertRaisesRegex(core.Issue, "new preview"):
+                    core.setup(args)
+                self.assertEqual(self.h.p, ready)
+
+    def test_a_backup_leaves_out_the_record_of_another_folder(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.h.p["path"] = "/elsewhere"  # The project moved, and its record names the old folder.
+        moved = self.h.project("p")
+        self.configure(Edit(roles={"worker": {"effort": "high"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertIsNone(json.loads(self.newest().read_text())["applied"])
+        self.assertEqual(self.restore(self.newest()), 0)
+        self.assertEqual(self.h.p, moved)
+        self.assertIsNone(self.record())
+
+
+class EmptyProjectTests(unittest.TestCase):
+    """The daemon shows a project without settings as {}, and adds empty sections to any other."""
+
+    SECTIONS = {
+        "agentConfig": {}, "attribution": {}, "containerReap": {}, "trackerIntake": {},
+        "worker": {"agentConfig": {}}, "orchestrator": {"agentConfig": {}},
+    }
+
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.file = stack.enter_context(temp_env()) / "fake-ao.json"
+        self.output = stack.enter_context(redirect_stdout(io.StringIO()))
+        fields = {k: {} for k in (*self.SECTIONS, *core.MANAGED, "autoInjectCI", "defaultBranch")}
+        models = {agent: [] for agent in core.AGENTS.values()}
+        for model in {m["id"]: m for m in catalog().values()}.values():
+            models[model["agent"]].append(model)
+        self.save({
+            "projects": {"p": {"id": "p", "path": "/p", "config": {}, "configRevision": "0"}},
+            "sessions": [],
+            "models": models,
+            "schema": {"body": {"properties": {"config": {"properties": fields}, "baseRevision": {}}}},
+        })
+
+    def save(self, state):
+        self.file.write_text(json.dumps(state), encoding="utf-8")
+
+    def state(self):
+        return json.loads(self.file.read_text(encoding="utf-8"))
+
+    def config(self):
+        return self.state()["projects"]["p"]["config"]
+
+    def apply(self, action="setup", **options):
+        """Apply with the real host code and the synthetic ao. Returns what was printed."""
+        self.output.seek(0)
+        self.output.truncate()
+        self.assertEqual(core.setup(argparse.Namespace(
+            project="p", action=action, apply=True, align_idle=False, **options)), 0)
+        return self.output.getvalue()
+
+    def backups(self):
+        return sorted(core.ROOT.glob("backups/*.json"))
+
+    def test_setup_and_restore(self):
+        self.assertIn("verified complete project config", self.apply())
+        saved = self.config()
+        self.assertEqual(saved["worker"]["agent"], "codex")
+        self.assertLessEqual(self.SECTIONS.keys(), saved.keys())
+        self.assertIsNotNone(settings.load_applied(core.ROOT, "p"))
+        self.assertIn("no settings changes", self.apply())
+        [backup] = self.backups()
+        self.assertIn("verified complete project config", self.apply("restore", backup=str(backup)))
+        self.assertEqual(self.config(), {})
+        self.assertIsNone(settings.load_applied(core.ROOT, "p"))
+
+    def test_a_setting_added_since_brings_the_sections_back(self):
+        self.apply()
+        applied = self.config()
+        [backup] = self.backups()
+        state = self.state()
+        state["projects"]["p"]["config"]["defaultBranch"] = "main"
+        self.save(state)
+        self.apply("restore", backup=str(backup))
+        restored = {**self.SECTIONS, "defaultBranch": "main"}
+        self.assertEqual(self.config(), restored)
+        self.assertIn("no settings changes", self.apply("restore", backup=str(backup)))
+        # Each restore's own backup undoes it, whether or not the sections were there before.
+        applied["defaultBranch"] = "main"
+        for expected in (applied, restored, applied):
+            self.apply("restore", backup=str(self.backups()[-1]))
+            self.assertEqual(self.config(), expected)
+
+    def test_a_backup_from_before_the_daemon_showed_the_sections(self):
+        # An empty model is a setting of its own, so the restore must bring it back too.
+        worker = {"agentConfig": {"model": ""}}
+        state = self.state()
+        state["projects"]["p"]["config"] = {"worker": worker, "reviewers": [{"harness": "codex"}]}
+        self.save(state)
+        self.apply()
+        [backup] = self.backups()
+        self.apply("restore", backup=str(backup))
+        reviewers = [{"harness": "codex", "agentConfig": {}}]
+        expected = {**self.SECTIONS, "worker": worker, "reviewers": reviewers}
+        self.assertEqual(self.config(), expected)
+
+    def test_a_mismatch_names_only_settings(self):
+        empty = self.state()
+        # The daemon drops a null, and another client saves right after orchalyst.
+        dropped = copy.deepcopy(empty)
+        dropped["projects"]["p"]["config"]["defaultBranch"] = None
+        for name, state in (
+            ("defaultBranch", dropped), ("autoInjectCI", {**empty, "driftAfterConfigure": True}),
+        ):
+            with self.subTest(name=name):
+                self.save(state)
+                with self.assertRaisesRegex(core.Issue, f"^Readback mismatch.*: {name}$"):
+                    self.apply()
+                self.assertIsNone(settings.load_applied(core.ROOT, "p"))
+
+    def test_a_save_the_daemon_refuses_changes_nothing(self):
+        # Another version can leave an agent behind that this daemon does not know.
+        state = self.state()
+        state["projects"]["p"]["config"] = {"reviewers": [{"harness": "new"}, {"harness": "codex"}]}
+        self.save(state)
+        with self.assertRaisesRegex(core.Issue, r"INVALID_PROJECT_CONFIG.*settings not written\.$"):
+            self.apply()
+        self.assertEqual(self.state(), state)
+        self.assertIsNone(settings.load_applied(core.ROOT, "p"))
 
 
 class BackupTests(Case):
@@ -987,9 +1351,6 @@ class BackupTests(Case):
         "orchestratorRules", "agentRules", "workersRequestReview", "autoReview", "worker",
         "orchestrator",
     )
-
-    def newest(self):
-        return max(core.ROOT.glob("backups/*.json"), key=lambda path: path.name)
 
     def six(self, config):
         return {key: config[key] for key in self.SIX if key in config}
@@ -1039,11 +1400,80 @@ class BackupTests(Case):
         self.assertEqual((core.ROOT / "config.json").read_bytes(), config)
         self.assertIn("note: Restore never changes config.json", self.output.getvalue())
 
+    def test_a_restore_that_brings_back_bypass_explains_it(self):
+        self.h.p["config"]["worker"]["agentConfig"] = {"permissions": "bypass-permissions"}
+        self.configure(Edit(roles={role: {"approval": "default"} for role in core.ROLES}))
+        self.assertEqual(core.setup(self.args), 0)
+        # The mode comes from the backup, and the settings have no say in a restore.
+        note = (
+            "  note: Bypass permissions lets agents act without asking you. To change it: "
+            "orchalyst config --project p --worker --approval default, then run setup again.\n"
+        )
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                self.output.truncate(self.output.seek(0))
+                self.assertEqual(self.restore(apply=apply), 0)
+                self.assertIn(note, self.output.getvalue())
+                self.assertIn("note: Restore never changes config.json", self.output.getvalue())
+        self.output.truncate(self.output.seek(0))
+        self.assertEqual(self.restore(), 0)
+        self.assertNotIn("Bypass", self.output.getvalue())
+
+    def test_a_restore_names_the_approval_it_returns_to(self):
+        """The backup may hold no approval, and another one is then in effect."""
+        bypass = {"agentConfig": {"permissions": "bypass-permissions"}}
+        end = ", then run setup again."
+        self.configure(Edit(roles={"worker": {"approval": "default"}}))
+        for config, lines, roles in (
+            (
+                bypass,
+                [
+                    "orchestrator approval bypass-permissions -> bypass-permissions (project-wide)",
+                    "worker approval default -> bypass-permissions (project-wide)",
+                ],
+                " --worker --approval default",
+            ),
+            (
+                {"orchestrator": bypass},
+                ["worker approval default -> bypass-permissions (from the orchestrator)"],
+                " --worker --approval default",
+            ),
+        ):
+            with self.subTest(config=config):
+                self.h.p["config"] = copy.deepcopy(config)
+                self.args.align_idle = False
+                self.assertEqual(core.setup(self.args), 0)
+                shown = self.preview(action="restore", backup=str(self.newest()))
+                self.assertEqual([x for x in shown if " approval " in x], lines)
+                (note,) = [x for x in shown if "without asking" in x]
+                self.assertTrue(note.endswith("orchalyst config --project p" + roles + end), note)
+
     def test_a_changed_reviewer_stops_a_restore_that_covers_it(self):
         self.assertEqual(core.setup(self.args), 0)
         self.h.p["config"]["reviewers"][0]["agentConfig"]["effort"] = "low"
         with self.assertRaisesRegex(core.Issue, "Managed fields changed"):
             self.restore()
+
+    def test_a_list_of_several_reviewers_can_change_before_a_restore(self):
+        """Setup leaves such a list alone, so its backup does not cover it."""
+        self.h.p["config"]["reviewers"] = [{"harness": "codex"}, {"harness": "claude-code"}]
+        for wait in (False, True):
+            with self.subTest(wait=wait):
+                before = self.h.project("p")
+                self.assertEqual(core.setup(self.args), 0)
+                file = self.newest()
+                backup = json.loads(file.read_text())
+                self.assertEqual(backup["managed"], list(self.SIX))
+                self.assertEqual(backup["before"], self.six(before["config"]))
+                if wait:  # The switch back stays queued, and lands before the second try.
+                    with patch.object(self.h, "cli") as switch:
+                        self.assertEqual(self.restore(file), 1)
+                    self.h.cli(*switch.call_args.args)
+                for config in (self.h.p["config"], before["config"]):
+                    config["reviewers"].append({"harness": "codex", "agentConfig": {"effort": "low"}})
+                self.assertEqual(self.restore(file), 0)
+                self.assertEqual(self.h.p, before)
+                self.assertEqual(core.identity(self.h.live), self.selection)
 
     def test_a_1_0_backup_restores_its_six_fields_and_leaves_the_reviewer_alone(self):
         source = self.set_up_by_1_0()
@@ -1072,10 +1502,11 @@ class BackupTests(Case):
     def test_restoring_a_1_0_backup_removes_the_newer_record(self):
         source = self.set_up_by_1_0()
         self.assertEqual(core.setup(self.args), 0)
-        self.assertIsNotNone(self.record())
+        record = self.record()
+        self.assertIsNotNone(record)
         self.assertEqual(self.restore(self.newest()), 0)
         self.assertIsNone(self.record())
-        settings.save_applied(core.ROOT, "p", {"version": 1, "project": "p"})
+        settings.save_applied(core.ROOT, "p", record)
         self.assertEqual(self.restore(source, align=False), 0)
         self.assertIsNone(self.record())
 
@@ -1121,6 +1552,9 @@ class BackupTests(Case):
         record = json.loads(source.read_text())
         before = record["before"]
         six = {key: value for key, value in before.items() if key != "reviewers"}
+        applied = self.record()
+        loose = copy.deepcopy(applied)
+        loose["targets"]["worker"]["approval"] = "anything"
         cases = {
             "managed is not a list": dict(record, managed="worker"),
             "managed has an unknown field": dict(record, managed=[*record["managed"], "env"]),
@@ -1131,6 +1565,8 @@ class BackupTests(Case):
             "a record, yet no list": {k: v for k, v in record.items() if k != "managed"} | {"before": six},
             "a record of another project": dict(record, applied={"version": 1, "project": "q"}),
             "a record that is not one": dict(record, applied=[]),
+            "a record of another folder": dict(record, applied={**applied, "rootHash": core.digest("/q")}),
+            "a record with an unknown approval": dict(record, applied=loose),
             "reviewers is not a list": dict(record, before={**before, "reviewers": 5}),
             "a reviewer is not an object": dict(record, before={**before, "reviewers": ["codex"]}),
             "a reviewer without a name": dict(record, before={**before, "reviewers": [{"harness": 1}]}),
@@ -1149,6 +1585,7 @@ class BackupTests(Case):
                 source.write_text(json.dumps(bad))
                 self.restore(source)
         self.assertEqual(self.h.p, ready)
-        source.write_text(json.dumps(record))
+        source.write_text(json.dumps(dict(record, applied=applied)))
         self.assertEqual(self.restore(source), 0)
         self.assert_original()
+        self.assertEqual(self.record(), applied)

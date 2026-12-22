@@ -31,18 +31,26 @@ BYPASS_NOTE = "note: Bypass permissions "
 # Engine result lines after an apply, shown in its own words. Exit 1 can mean the
 # settings were saved with the chat left alone, or withheld until a pending switch lands.
 RESULT_LABELS = {"verified complete project config": "Project settings saved and verified."}
-RESULT_PREFIXES = ("settings ", "Project settings ", "Chat switch pending", "no settings changes")
+RESULT_PREFIXES = (
+    "settings ",
+    "Project settings ",
+    "Chat switch pending",
+    "no settings changes",
+    "no changes to the project",
+)
 # Engine outcomes after which the project settings were not written.
 NOT_SAVED = ("settings unchanged", "settings not saved", "Project settings not saved")
 # A dismissed preview may still be running. Serialize stdout captures.
 SETUP_OUTPUT = Lock()
 
 
-class ApplyFailure(Exception):
-    def __init__(self, cause: Exception, backup_path: str):
+class SetupFailure(Exception):
+    """A setup or restore that stopped, with the lines the engine printed before that."""
+
+    def __init__(self, cause: Exception, output: str):
         super().__init__(str(cause))
         self.cause = cause
-        self.backup_path = backup_path
+        self.printed = [line.strip() for line in output.splitlines()]
 
 
 @dataclass
@@ -203,8 +211,9 @@ def settings_lines(page, plain):
 def model_page():
     page = Page("Model routing")
     s = settings.resolve(settings.load(core.ROOT))
-    models, notes = core.Host().catalog()
-    host_warnings(page, notes)
+    models, missing = core.Host().catalog()
+    warnings, unused = core.gaps(models, missing, core.usable(s, "adaptive"))
+    host_warnings(page, warnings)
     page.line("SETTINGS FOR ALL PROJECTS", "accent")
     plain = settings.as_dict(s)
     current = core.targets(models, s)
@@ -223,6 +232,8 @@ def model_page():
             page.line(f"{mid}   {' / '.join(levels)}")
         if not options:
             page.line("No verified model available. Ask before delegating.", "warn")
+    for note in unused:
+        page.line(note, "muted")
     page.line(
         "A project's own settings and restrictions come first. Specialists require an explicit request.",
         "muted",
@@ -235,7 +246,9 @@ def error_remedy(message):
         return "Install Orchestrator or add the directory containing ao to PATH."
     if ": not running (exit " in message:
         return "Start Orchestrator on this host, then retry."
-    if message in ("Backup file is unreadable or incomplete", "Choose a backup from this host."):
+    if message.startswith(
+        ("Backup file is unreadable or incomplete", "Choose a backup from this host.")
+    ):
         return "Choose a readable backup from Restore a backup on this host."
     return ""
 
@@ -250,9 +263,9 @@ def host_warnings(page, messages, *, prefix=""):
 
 def error_page(exc, item):
     page = Page("Unable to complete")
-    backup_path = ""
-    if isinstance(exc, ApplyFailure):
-        backup_path = exc.backup_path
+    printed = []
+    if isinstance(exc, SetupFailure):
+        printed = exc.printed
         exc = exc.cause
     message = (
         str(exc)
@@ -266,9 +279,13 @@ def error_page(exc, item):
     remedy = error_remedy(message)
     if remedy:
         page.line(remedy, "muted")
+    for line in printed:
+        if line.startswith("note: ") and not planned_setting(line):
+            page.line(line.removeprefix("note: "), "warn")
     if item.action == "apply":
-        if backup_path:
-            page.line("Backup written: " + backup_path, "warn")
+        backup = next((line for line in printed if line.startswith("backup ")), "")
+        if backup:
+            page.line("Backup written: " + backup.removeprefix("backup "), "warn")
         else:
             page.line(
                 "If a backup was written, find it under Restore a backup or in ~/.orchalyst/backups.",
@@ -283,8 +300,11 @@ def setup_output(args, buf, *, on_start=None):
     with SETUP_OUTPUT:
         if on_start is not None:
             on_start()
-        with contextlib.redirect_stdout(buf):
-            return core.setup(args)
+        try:
+            with contextlib.redirect_stdout(buf):
+                return core.setup(args)
+        except (core.Issue, *DATA_ERRORS) as exc:
+            raise SetupFailure(exc, buf.getvalue()) from exc
 
 
 def change_line(line: str) -> tuple[str, str]:
@@ -293,8 +313,9 @@ def change_line(line: str) -> tuple[str, str]:
         if value == "True":
             return f"WARNING: {REVIEW_LABELS[key]}: on", "warn"
         return f"{REVIEW_LABELS[key]}: off", ""
-    role, _, change = line.partition(" approval ")
-    if role in settings.ALL_ROLES and change.endswith(" -> bypass-permissions"):
+    before, _, after = line.partition(" approval ")[2].partition(" -> ")
+    # Where a mode comes from can follow it, as in "auto (project-wide)".
+    if after.partition(" ")[0] == core.BYPASS != before.partition(" ")[0]:
         return "WARNING: " + line, "warn"
     if line.startswith(BYPASS_NOTE):
         return line.removeprefix("note: "), "warn"
@@ -304,8 +325,8 @@ def change_line(line: str) -> tuple[str, str]:
 
 
 def planned_setting(line: str) -> bool:
-    """Match the engine's planned settings rows: role settings, managed keys and the Bypass note."""
-    if line.startswith(BYPASS_NOTE):
+    """Match the engine's planned rows: role settings, managed keys, the record, the Bypass note."""
+    if line.startswith((BYPASS_NOTE, "applied record ")):
         return True
     head, _, rest = line.partition(" ")
     if head in settings.ALL_ROLES:
@@ -380,7 +401,11 @@ def preview(pid, backup=None, align=False):
 
 def confirm(args, change_lines):
     page = Page("Confirm  /  " + args.project, reviewed_rows=set(), review_offset=0)
-    page.line("Save these changes on this host? A private backup will be created.", "warn")
+    question = "Save these changes on this host?"
+    # The engine backs up only a project it changes, and its preview says when it changes none.
+    if ("no changes to the project", "") not in change_lines:
+        question += " A private backup will be created."
+    page.line(question, "warn")
     page.lines.extend(change_lines)
     page.item("Cancel", "Return to preview", "back")
     page.item("Apply " + args.action, "Write local settings", "apply", args)
@@ -389,21 +414,8 @@ def confirm(args, change_lines):
 
 def apply(args, *, on_start=None):
     buf = io.StringIO()
-    try:
-        operation = argparse.Namespace(**{**vars(args), "apply": True})
-        result = setup_output(operation, buf, on_start=on_start)
-    except (core.Issue, *DATA_ERRORS) as exc:
-        backup_path = next(
-            (
-                line.removeprefix("  backup ")
-                for line in buf.getvalue().splitlines()
-                if line.startswith("  backup ")
-            ),
-            "",
-        )
-        if backup_path:
-            raise ApplyFailure(exc, backup_path) from exc
-        raise
+    operation = argparse.Namespace(**{**vars(args), "apply": True})
+    result = setup_output(operation, buf, on_start=on_start)
     status = "Saved" if result == 0 else "Incomplete"
     page = Page(status + "  /  " + args.project)
     lines = [line.strip() for line in buf.getvalue().splitlines() if line.strip()]

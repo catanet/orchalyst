@@ -1,7 +1,7 @@
 """Turn the settings options of a command into one Edit.
 
 Their order matters: a field belongs to the role named before it, so one command can set
-several roles.
+several roles. --only, --prefer and --by-task choose the worker and end that role.
 """
 
 import argparse
@@ -54,15 +54,16 @@ def add_settings_options(parser: argparse.ArgumentParser) -> None:
         choices=APPROVALS, type=lambda text: "bypass-permissions" if text == "bypass" else text,
     )
     add(
-        "--reset", "Drop what was set for the role before it, or everything without one. For the "
-        "worker, that includes --only and --prefer.",
+        "--reset", "Drop what was set for the role before it, or for every role without one. For "
+        "the worker, that includes --only and --prefer. With a project, only its own settings go. "
+        "Without one, only your defaults do.",
         nargs=0,
     )
     add("--only", "Run every worker on this model.", metavar="MODEL", type=model_name)
     add(
         "--prefer", "Pick workers by task within one line: Opus, Sonnet and Haiku, or Astra, Sol "
         "and Terra.",
-        choices=tuple(LINES),
+        choices=tuple(LINES), type=str.lower,
     )
     add("--by-task", "Pick workers by task, with no preference.", nargs=0)
 
@@ -81,8 +82,12 @@ def read_change(parser: argparse.ArgumentParser, args) -> Edit | None:
             given.setdefault(role, {})
         elif name in ("only", "prefer", "by-task"):
             modes.append((name, value))
-        elif role == "all" and name != "reset":
-            parser.error(f"{option} needs a role before it: --orchestrator, --worker or --reviewer")
+            role = "all"
+        elif role == "all" and (modes or name != "reset"):
+            problem = "needs a role before it"
+            if modes:
+                problem = f"after --{modes[-1][0]} needs its own role"
+            parser.error(f"{option} {problem}: --orchestrator, --worker or --reviewer")
         elif name in given.setdefault(role, {}):
             parser.error(f"{option} is given twice" + ("" if role == "all" else f" for --{role}"))
         else:
@@ -112,3 +117,22 @@ def read_change(parser: argparse.ArgumentParser, args) -> Edit | None:
     except Issue as exc:
         parser.error(str(exc).removeprefix("defaults."))
     return change
+
+
+def write_change(change: Edit) -> str:
+    """The options that read_change() turns into this change, ready for a shell."""
+    words = []
+    for role in change.reset:
+        words += ["--reset"] if role == "all" else [f"--{role}", "--reset"]
+    if change.only:
+        words += ["--only", change.only]
+    if change.prefer:
+        words += ["--prefer", change.prefer]
+    if change.by_task:
+        words.append("--by-task")
+    for role, fields in change.roles.items():
+        words.append(f"--{role}")
+        for name, value in fields.items():
+            words += [f"--{name}", value]
+    # Only a model can need quotes, for its brackets. Double ones work in cmd too.
+    return " ".join(f'"{word}"' if "[" in word else word for word in words)
