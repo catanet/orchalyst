@@ -5,11 +5,12 @@ changes unless you specify --apply."""
 import argparse
 import io
 import os
+import re
 import sys
 from dataclasses import replace
 from typing import NoReturn
 
-from . import __version__, core, settings
+from . import __version__, core, hooks, settings
 from .core import FAMILIES, Issue, check, emit, inventory, setup, valid_project
 from .options import add_settings_options, read_change, write_change
 from .text import clean, print_line
@@ -150,6 +151,33 @@ def run(args_in):
     )
     clear.add_argument("project", help="Project ID on this host.")
     clear.add_argument("--apply", action="store_true", help="Move the record to a dated archive.")
+    permit = sub.add_parser(
+        "allow",
+        help="Let one start use a model the project's settings refuse, within the hour.",
+        description="Record one exception for the Claude Code plugin, after the user asked for "
+        "this model and confirmed it. It covers agent, model and effort, never a looser approval.",
+    )
+    permit.add_argument("project", help="Project ID on this host.")
+    permit.add_argument("--agent", required=True, help="Agent of the session to start.")
+    permit.add_argument("--model", required=True, help="Its exact model ID.")
+    permit.add_argument("--effort", required=True, choices=settings.EFFORTS, help="Its effort.")
+    permit.add_argument(
+        "--reason",
+        required=True,
+        help="What the start is for, in a few words of your own. No quotes and no commands.",
+    )
+    reply = sub.add_parser(
+        "answer",
+        help="Note that the user put off the plugin's question about a project, or said no.",
+        description="Later is quiet in this chat until something changes. Unmanaged is for a "
+        "project that was never set up: it is left alone until you run setup for it.",
+    )
+    reply.add_argument("project", help="Project ID on this host.")
+    reply.add_argument("answer", choices=("later", "unmanaged"), help="What the user said.")
+    hook = sub.add_parser(
+        "hook", help="Answer a hook of the Claude Code plugin. Reads its input from standard input."
+    )
+    hook.add_argument("event", choices=("start", "turn"), help="What is about to happen.")
     args, extra = parser.parse_known_args(args_in)
     command = sub.choices[args.action]
     if extra:
@@ -162,6 +190,8 @@ def run(args_in):
             if not label.strip() or (sep and not alias.strip()):
                 inv.error("--ssh requires a nonempty label and alias")
         return inventory(args)
+    if args.action == "hook":
+        return hooks.run_hook(args.event)
     if args.action == "config" and args.project:
         if len(args.project) > 1:
             config.error("--project is given twice")
@@ -171,6 +201,16 @@ def run(args_in):
         command.error("Provide a valid project ID.")
     if args.action == "config":
         return run_config(args, read_change(config, args))
+    if args.action == "allow":
+        for name in ("agent", "model"):
+            if not re.fullmatch(settings.MODEL, getattr(args, name)):
+                command.error(f"--{name} must be one name.")
+        args.reason = clean(" ".join(args.reason.split()))
+        if not args.reason:
+            command.error("--reason must say why.")
+        return hooks.allow(args)
+    if args.action == "answer":
+        return hooks.answer(args)
     if args.action == "check":
         if bool(args.worker) != bool(args.tier) or bool(args.requested_model) != (
             args.tier == "specialist"

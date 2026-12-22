@@ -1,0 +1,12 @@
+{
+  "name": "orchalyst",
+  "description": "The Claude Code plugin of orchalyst, which checks how your Orchestrator projects route models and deliver PR reviews.",
+  "owner": {"name": "Catalyst"},
+  "plugins": [
+    {
+      "name": "orchalyst",
+      "source": "./",
+      "description": "Refuses Orchestrator sessions that do not fit the settings you applied with orchalyst, and Orchestrator's built-in reviewer."
+    }
+  ]
+}

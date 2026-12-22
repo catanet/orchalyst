@@ -26,6 +26,7 @@
   <a href="#first-steps"><b>First steps</b></a> ·
   <a href="#settings"><b>Settings</b></a> ·
   <a href="#model-routing"><b>Routing</b></a> ·
+  <a href="#claude-code-plugin"><b>Plugin</b></a> ·
   <a href="#private-reviews"><b>Reviews</b></a> ·
   <a href="#several-hosts"><b>Hosts</b></a> ·
   <a href="#commands"><b>Commands</b></a> ·
@@ -34,7 +35,7 @@
   <a href="#documentation"><b>Docs</b></a>
 </p>
 
-orchalyst checks how your Orchestrator projects route models and deliver PR reviews. It compares each project's saved coordinator, worker and reviewer defaults with your [settings](#settings) and the newest models the owning host offers, compares the running coordinator chat with them, flags workers that could publish a native review, and previews one managed policy before anything is written. Run `orchalyst` for a keyboard-driven terminal app; every check also runs as a command, with JSON output.
+orchalyst checks how your Orchestrator projects route models and deliver PR reviews. It compares each project's saved coordinator, worker and reviewer defaults with your [settings](#settings) and the newest models the owning host offers, compares the running coordinator chat with them, flags workers that could publish a native review, and previews one managed policy before anything is written. Run `orchalyst` for a keyboard-driven terminal app; every check also runs as a command, with JSON output. The [Claude Code plugin](#claude-code-plugin) refuses built-in reviews and any worker that does not fit the settings, and has the coordinator ask you when they change.
 
 > [!IMPORTANT]
 > Installing orchalyst changes no project. Enrolling a project is a separate step, taken on the host that owns it: `setup` and `restore` only preview until you add `--apply` or confirm in the app. By default, setup turns on **Bypass permissions** for the project's coordinator and workers: see [Settings](#settings) for what that means and how to change it.
@@ -55,7 +56,8 @@ The home screen, drawn by the app's own rendering code through `scripts/capture_
 | **Projects need different models.** | `config` sets each role's agent, model, effort and approval mode, for every project or for one. |
 | **The running chat is not what was saved.** | `check` compares the live coordinator chat with its configured agent, model and effort. Setup's `--align-idle` switches it only while it is idle. |
 | **Workers drift from their tier.** | `check --worker` compares a running worker with the configured worker and the models and efforts its declared tier allows, or with the saved worker default in an `inherit` project. |
-| **A native review can post on the PR.** | Setup turns off both built-in review triggers and asks for private verdicts instead. `check` flags a live native run for a running worker with an open PR. |
+| **Coordinators pick another model anyway.** | The [Claude Code plugin](#claude-code-plugin) refuses a start that does not fit the project's settings, and names the values to use. |
+| **A native review can post on the PR.** | Setup turns off both built-in review triggers and asks for private verdicts instead. The [plugin](#claude-code-plugin) refuses a built-in review that a chat starts, and `check` flags a live native run for a running worker with an open PR. |
 | **Projects live on several hosts.** | `inventory` covers this host and, on Windows, running WSL distributions. `--ssh` adds a host you name, read-only. |
 | **A change needs a way back.** | Setup and restore take a backup before changing settings or switching a chat. Restore returns the seven managed settings to their saved values while they are still in a state it recognizes. |
 
@@ -125,7 +127,7 @@ New backups go to `~/.orchalyst/backups`. Backups in `~/.orch-policy/backups` st
 
 1. **Check a project.** With Orchestrator running on the host that owns the project, run `orchalyst` and open **Projects**, or run `orchalyst check PROJECT`. Nothing is written.
 2. **Preview setup.** Choose **Set up or update**, pick the project and read the preview. It is a summary: the profile it detected, changed role selections, approval modes and reviewer, which instruction fields it would update (not their text), changed review triggers and the chat it would switch. `orchalyst setup PROJECT` prints the same summary. Setup applies your [settings](#settings), which turn on Bypass permissions unless you change them first.
-3. **Apply it.** Review the preview notes before continuing. Confirmation skips notes before the operation heading and keeps the later ones, such as those on a pending switch or Bypass permissions. It starts on **Cancel** and repeats the change summary; **Apply setup** unlocks once every wrapped line on that screen has been visible, and a resize restarts the review. The app refuses if the plan changed since the preview. From a shell, `--apply` recomputes from a fresh read and writes in the same run, without a confirmation step, so preview again if anything may have changed. orchalyst takes a backup, and prints its path, before changing settings or switching a chat. If the plan changes neither the project nor its chat, orchalyst skips the backup but can still save the settings options you gave or remove a resolved switch record. If it includes a change, a later deferral can leave a backup even when nothing changes.
+3. **Apply it.** Review the preview notes before continuing. Confirmation skips notes before the operation heading and keeps the later ones, such as those on a pending switch or Bypass permissions. It starts on **Cancel** and repeats the change summary; **Apply setup** unlocks once every wrapped line on that screen has been visible, and a resize restarts the review. The app refuses if the plan changed since the preview. From a shell, `--apply` recomputes from a fresh read and writes in the same run, without a confirmation step, so preview again if anything may have changed. orchalyst takes a backup, and prints its path, before changing settings or switching a chat. If the plan changes neither the project nor its chat, orchalyst skips the backup but can still save the settings options you gave, write its record of the applied settings or remove a resolved switch record. If it includes a change, a later deferral can leave a backup even when nothing changes.
 4. **Check the result.** The app displays **Saved** for an engine result of `0` and **Incomplete** for `1`. Quitting the app returns `0`. From a shell, `setup` exits `1` when the chat switch is pending or was deferred; read the output to see whether the settings were saved. For a pending switch, see [A pending chat switch](#a-pending-chat-switch). If an apply fails after writing its backup, the app's error screen shows that backup's path; otherwise it points to **Restore a backup** and `~/.orchalyst/backups`. Orchestrator applies project settings when a session starts, so conversations that were already running may need an idle refresh to pick up the new instructions. Repeat for each project, on its own host.
 
 ### The terminal app
@@ -207,18 +209,73 @@ The `opus` alias counts as the newest Opus when the catalog lists it, neither di
 
 Outside a relay project, the coordinator instructions ask it to split substantial work by deliverable, launch independent workers concurrently without a fixed count, and explain a single-worker choice. In the adaptive profile, they also ask it to verify each new worker with `orchalyst check PROJECT --worker ID --tier TIER`. A relay leaves checks and delegation to its parent.
 
+## Claude Code plugin
+
+The managed instructions ask a coordinator to keep to your [settings](#settings). The plugin holds it to them, in the Claude Code sessions that Orchestrator starts:
+
+- **Starts are checked.** A session that a chat starts, switches or forks has to fit its project's settings in agent, model, effort and approval mode. Otherwise the command is refused, with the values to use instead. A stricter approval mode is fine, a looser one is not. A start on another agent than the saved default has to name its model and effort too. An automation has to name all three, since its runs do not take the project's model and effort. One command cannot both change the settings and start a session.
+- **Built-in reviews are refused.** Orchestrator's built-in reviewer can post on the PR, so a chat cannot start it for a project with settings in force. You still can, in the app. The refusal names the worker to start for a [private review](#private-reviews) instead.
+- **Coordinators know the settings.** A coordinator is told them when a chat begins, after they change and after its conversation is compacted. It also hears about each running worker that does not fit them, such as one started in the app.
+- **You decide.** The coordinator asks you, once, when the project was never set up, when its settings changed or a newer model came out, and when its own chat runs other values:
+
+```text
+demo: use these settings?
+Orchestrator: Claude Code, Opus X.Y, Extra High, Bypass permissions.
+Workers: only Opus X.Y, Max, Bypass permissions.
+Reviewer: Claude Code, Opus X.Y, Max.
+A newer Opus is out. Yes moves new workers, reviews and this chat to it.
+```
+
+Pick an answer or type your own. You can also say "only Astra here" at any time. The coordinator previews the change, applies exactly that and, if needed, switches its own chat from the next turn. In a relay project, it passes the question on to its parent.
+
+The settings in force are those the last setup applied. A changed setting or a newer model counts only once you agree, and work goes on until then. A project that was never set up with orchalyst 1.1 is asked about, never refused.
+
+**Install it** in Claude Code, on the host that has the `orchalyst` command, version 1.1 or newer:
+
+```text
+/plugin marketplace add catanet/orchalyst
+/plugin install orchalyst@orchalyst
+```
+
+Each Claude account has its own list of plugins, so repeat this in every account your projects use. From a shell, `CLAUDE_CONFIG_DIR` names the account's folder; Orchestrator keeps the accounts it manages under `~/.ao/agent-accounts/claude/`:
+
+```sh
+CLAUDE_CONFIG_DIR=FOLDER claude plugin marketplace add catanet/orchalyst
+CLAUDE_CONFIG_DIR=FOLDER claude plugin install orchalyst@orchalyst
+```
+
+New chats load it. Restart a running one.
+
+**One start with another model.** Ask for it in the chat. The coordinator confirms the agent, model and effort with you and records the exception with `orchalyst allow`. It covers one start within the hour, and is used up even if that start fails. It never covers a looser approval mode, a built-in review or a start that can repeat, such as an automation or one in a loop. The coordinator is told about every exception, so one you did not ask for shows up.
+
+**If it gets in the way.** Where settings are in force, a start that cannot be checked is refused with the reason, for example when Orchestrator does not answer. A turn is never refused. To turn the plugin off, run `claude plugin disable orchalyst@orchalyst` in that account, then restart the chat or start a new one. `ao session exit-agent ID`, then `ao session resume-agent ID`, restarts a chat and keeps its conversation. Without the `orchalyst` command, the plugin says so once per chat and does nothing else.
+
+### What the plugin does not cover
+
+It keeps a cooperative coordinator on your settings. It is not a sandbox, and it does not cover:
+
+- **Claude Code's own subagents,** which run inside a chat, and chats in Codex or another agent.
+- **The right tier.** When workers are picked by task, it can tell that a model fits no tier, not that the task got the wrong one.
+- **Hidden starts,** made by a script file or another program, over SSH, by another `ao` command such as `ao setup --start`, or through a variable, an alias or a function from outside the command. Like a worker started in the app or by an automation, one is reported on the next turn of its project's coordinator. A built-in review is not, but `check` flags it while it runs.
+- **Hidden targets.** From a chat of a project without settings in force, a start with its project or session in a variable is not checked, even if it goes to a project that has them.
+- **Other hosts.** A command with `--host` is not checked, even if it names this host, since each host has its own settings.
+- **Standalone workers and chats without a project.** A worker started with `--standalone` belongs to no project, so no settings apply to it. In a chat that belongs to none, nothing is checked, not even a start in a project with settings in force.
+- **The approval mode of a running session,** which Orchestrator does not report, so a fork is not checked for it.
+- **A check that crashes or hangs.** If the `orchalyst` command itself crashes, or has not answered within 60 seconds, the start goes through. The coordinator's next turn names a worker that does not fit.
+- **Windows.** The hooks are built for Linux and WSL, and untested on Windows. Without Git Bash they cannot run there, so nothing is checked and nothing is blocked.
+
 ## Private reviews
 
 Orchestrator's built-in reviewer can post on the PR. Setup turns off both native review triggers in the project settings (`autoReview` and `workersRequestReview`, which Orchestrator's project settings label **Auto review PRs** and **Workers request a built-in review**). Outside a relay project, the managed instructions ask the coordinator to give a review to an independent worker for read-only inspection; a relay coordinator launches no review and passes private verdicts on through its parent. Every worker's instructions ask it to report the reviewed head, the verdict, the findings and the limits privately to its coordinator.
 
-In an `adaptive` project, the instructions ask for your reviewer [setting](#settings) and a worker name that starts with `Review:`, and a worker check passes that pair at any tier except `--tier default`, which compares the saved worker default. In an `inherit` project, the saved worker default is the only worker allowed, for reviews too. Setup also saves the reviewer setting in the project, for a native review you start yourself. Orchestrator runs only the first reviewer a project lists, so `check` flags a longer list and setup leaves it alone.
+In an `adaptive` project, the instructions ask for your reviewer [setting](#settings) and a worker name that starts with `Review:`, and a worker check passes that pair at any tier except `--tier default`, which compares the saved worker default. In an `inherit` project, the saved worker default is the only worker allowed, for reviews too. Setup also saves the reviewer setting in the project, for a native review you start yourself in the app. Orchestrator runs only the first reviewer a project lists, so `check` flags a longer list and setup leaves it alone.
 
 `check` reads native reviews only for running workers with a PR attached, and by default skips a worker whose PRs are all merged or closed. For each included worker and PR, orchalyst flags a queued, pending, launching, running or canceling status on either the review entry or its latest run. With `--reviews` it also shows nonpending latest runs, such as a completed or failed one; an earlier run behind a pending one is not shown, and the same PR can appear under more than one worker. `inventory` reads reviews only with `--reviews`, and a worker check (`--worker`) never does, so run `check PROJECT --reviews` on its own.
 
 orchalyst reads these runs; it does not cancel them. Workers that were already running keep their own instructions and auto-review setting, and `check` flags each one whose setting is on or unknown. A missing GitHub review ID does not prove that nothing was posted. CodeRabbit and other integrations run independently, and orchalyst does not check them.
 
 > [!WARNING]
-> These are operating instructions and configuration checks. orchalyst cannot intercept a publishing command, enforce a worker count, or stop an agent from choosing a different model. It reports what it can read.
+> These are operating instructions and configuration checks. orchalyst cannot intercept a publishing command or enforce a worker count, and only its [plugin](#claude-code-plugin) can stop an agent from choosing a different model or starting a built-in review. It reports what it can read.
 
 ## Several hosts
 
@@ -251,6 +308,10 @@ From a shell, run `orchalyst <command>`. With no arguments, orchalyst opens the 
 | `setup PROJECT` | Preview enrollment. `--apply` backs up, saves and verifies; `--align-idle` also switches an idle coordinator chat to its configured model and effort. It takes the options of `config`, for this project. |
 | `restore PROJECT BACKUP` | Preview a return to a backup. `--apply` and `--align-idle` work as in setup. |
 | `clear-pending PROJECT` | CLI only. Preview archiving the current chat's pending-switch record; `--apply` moves it to a timestamped archive. It changes neither the chat nor the settings. See [A pending chat switch](#a-pending-chat-switch). |
+| `allow PROJECT --agent AGENT --model MODEL --effort EFFORT --reason TEXT` | Let one start through that the [plugin](#claude-code-plugin) would refuse, within the hour. |
+| `answer PROJECT later` | Put off the plugin's question. This chat is not asked again until the settings or models change. |
+| `answer PROJECT unmanaged` | Leave a project alone that was never set up, until you run setup for it. |
+| `hook start`, `hook turn` | Called by the plugin, with its input on standard input. |
 
 Only `check`, `inventory` and `config` accept `--json`, which prints their results as JSON. Usage and handled runtime errors with that flag print an object on standard output with `error` set to `usage_error` or `runtime_error` and a string `message`. `orchalyst --help` lists the commands, each accepts `--help`, and `orchalyst --version` prints the application version. Options must be spelled out in full; abbreviations are refused.
 
@@ -280,6 +341,8 @@ The CLI-only command `orchalyst clear-pending PROJECT` previews archiving the cu
 
 **Update.** Run the install command again. It stages the new program, checks that it runs and reports the expected version, and only then replaces its own copy. If it reports an unmanaged file at `~/.orchalyst/orchalyst.pyz` that is the payload of an earlier installation, remove that file and rerun it. On Windows, replace the two files. When a release changes the managed rules, `check` flags each enrolled project until you run setup for it again; read the [changelog](CHANGELOG.md) and the preview first.
 
+**Update the plugin** after the command, with `claude plugin update orchalyst@orchalyst` in each account. `claude plugin uninstall orchalyst@orchalyst` removes it.
+
 **Undo a project's setup.** Restore the backup that setup printed, as [Restore a backup](#restore-a-backup) describes. Do this before you uninstall: removing the command leaves enrolled projects with instructions that call it.
 
 **Uninstall.** Delete `~/.local/bin/orchalyst` and `~/.orchalyst/orchalyst.pyz`, after checking that the link points at that file; on Windows, delete the two files you downloaded. Keep `~/.orchalyst/backups` for as long as you may need them.
@@ -289,6 +352,7 @@ The CLI-only command `orchalyst clear-pending PROJECT` previews archiving the cu
 - **Read-only unless you apply.** `check` and `inventory` only read, and `config` writes only orchalyst's own settings file. Setup and restore write only with `--apply`, or after the confirmation screen in the app.
 - **Settings are never guessed.** A damaged settings file, or one with an unknown key or value, is refused with a message that names the problem, never read as the defaults.
 - **Other hosts are read-only.** WSL and SSH connections accept a fixed list of read calls, and setup runs only on the host that owns the project.
+- **The plugin only refuses and tells.** It compares a start with what setup last applied, and refuses one it cannot check. It changes no project, starts no session and writes only its own notes.
 - **Checked before writing.** Before writing, the app recomputes the plan and compares the project ID, your settings, the configuration and the record of applied settings before and after, the planned chat ID and selections, and whether alignment was deferred. The digest excludes the project path, revision, pending record, preview notes and the details of a deferred chat. From a shell, each run recomputes from a fresh read, so preview again after anything changes. Before taking the backup, setup and restore reread the configuration and stop if its values changed. Immediately before submitting a changed configuration they compare both configuration and revision against the read used for that save, and they require and send `baseRevision` when the schema supports it; without that support, an edit in the moment before the save could still be overwritten. After a switch-first operation they use a new read, accepting only the old configuration or the exact expected agent and model sync. A chat-only operation can skip configuration submission.
 - **A backup first, a check after.** Setup and restore take a backup before changing settings or switching a chat, and refuse a backup folder reached through a symbolic link; an apply with neither change can still remove a resolved switch record. After saving, they read the configuration back and stop if it does not match. If the save command fails, one readback reports the settings as written, unchanged, different from the request or unverifiable; orchalyst never retries the save.
 - **One apply per project at a time.** Each apply, from a shell or the app, holds a lock for its project from its first read to its last write, in a file under `~/.orchalyst` that requests mode 0600; Windows applies the folder's inherited access controls. The lock is shared by orchalyst processes that use the same `~/.orchalyst`. A second apply for the same project stops before changing anything: the CLI exits `3`, and the app shows an error page. Wait for the first apply to finish, then preview again. The message can quote the process ID the lock file last recorded, which may be stale, so confirm that process is an orchalyst apply before you stop it. The operating system releases the lock when its process ends, even after a crash, so a leftover lock file never blocks a later apply and no lock expires by time. Previews take no lock.
@@ -308,17 +372,19 @@ The CLI-only command `orchalyst clear-pending PROJECT` previews archiving the cu
 - `check` compares the saved approval modes. Orchestrator does not report the mode of a running session.
 - The preview and the confirmation show a summary. The summary shows changed role selections, approval modes and reviewer, changed instruction fields without their text, changed review triggers and, for a restore, what changes in the record of applied settings. It omits other nested role settings. Confirmation skips notes before the operation heading and keeps the later ones, so review the preview notes before continuing.
 - A worker check needs the tier the worker was given, since a model ID does not describe the assignment.
+- The plugin does not see every start: read [what it does not cover](#what-the-plugin-does-not-cover).
 - A verified chat switch means the session shows the new selection. In our tests, the current Orchestrator daemon showed it at once, even during a turn, which then finished on its earlier settings. A switch orchalyst cannot confirm stays pending until the selection changes or `clear-pending` archives its record, and a clean `check` does not reveal a pending switch.
 
 ## Documentation
 
 | Guide | Read it for |
 | --- | --- |
-| [Architecture](ARCHITECTURE.md) | How checks, setup and restore work, and every safety guarantee. |
+| [Architecture](ARCHITECTURE.md) | How checks, setup, restore and the plugin work, and every safety guarantee. |
 | [Security policy](SECURITY.md) | Trust boundaries, backups, release integrity and reporting a vulnerability. |
 | [Contributing](CONTRIBUTING.md) | Reporting a bug and getting a change in. |
 | [Development](DEV.md) | Running from source, testing, building and releasing. |
 | [Coding guidelines](CODING_GUIDELINES.md) | The rules the code follows. |
+| [Settings skill](skills/settings/SKILL.md) | How the plugin has a coordinator ask you and apply your answer. |
 | [Changelog](CHANGELOG.md) | What changed in each release. |
 
 ## License

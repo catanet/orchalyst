@@ -19,6 +19,7 @@
 <p>
   <a href="#development-setup"><b>Setup</b></a> ·
   <a href="#trying-a-change-safely"><b>Try a change</b></a> ·
+  <a href="#try-the-plugin"><b>Try the plugin</b></a> ·
   <a href="#test-a-release-locally"><b>Test a release</b></a> ·
   <a href="#vendored-libraries"><b>Vendored libraries</b></a> ·
   <a href="#readme-images"><b>README images</b></a> ·
@@ -66,6 +67,13 @@ To exercise code with no daemon at all, use the test doubles rather than trimmin
 
 With no arguments, `python3 -m orchalyst` opens the terminal app when stdin and stdout are terminals, `TERM` is not `dumb` and `CI` is unset; otherwise it prints help. Home and Help need no daemon. **Projects**, **Model routing**, **PR reviews** and the project lists under **Set up or update** and **Restore a backup** read the host when you open them.
 
+### Try the plugin
+
+`tests/test_plugin.py` runs the hooks as Claude Code does, through `hooks/hooks.json` and `hooks/launch.sh`, with the synthetic `ao`. Try them in a real chat only on the isolated host of step 1 above. **Never do this on the host with your real Orchestrator:** the install would replace your own `orchalyst`, and the plugin would act in your real chats. On the isolated host:
+
+1. **Build and install** with its normal home: `python3 scripts/build_release.py`, then `sh dist/install.sh`. Run both again after every change to the Python code, because the hooks run the installed `orchalyst`, never your clone. Set up the project with that `orchalyst` too, not with `dev`: the hooks read the settings in the chat's own home, not in a scratch one.
+2. **Add your clone** in the Claude account that Orchestrator uses: `/plugin marketplace add /path/to/your/clone`, then `/plugin install orchalyst@orchalyst`. Claude Code loads it in place, so a change to `hooks/` or `skills/` counts from the next session.
+
 ## Test a release locally
 
 ```sh
@@ -100,7 +108,7 @@ env -i HOME="$(mktemp -d)" PATH="$PATH" LANG=C.UTF-8 python3 scripts/capture_app
 
 The install command serves whichever release is marked latest, so a release must carry its assets before it is published.
 
-1. Set the version in `orchalyst/__init__.py`, in the README's version badge and home screen alt text, and in [CHANGELOG.md](CHANGELOG.md), in the change that ships it, and regenerate `.github/assets/terminal.svg`. Change `POLICY_VERSION` in `core.py` only when the managed rules change; a new value makes every enrolled project report that its managed rules differ.
+1. Set the version in `orchalyst/__init__.py` and `.claude-plugin/plugin.json`, which a test keeps equal, in the README's version badge and home screen alt text, and in [CHANGELOG.md](CHANGELOG.md), in the change that ships it, and regenerate `.github/assets/terminal.svg`. Change `POLICY_VERSION` in `core.py` only when the managed rules change; a new value makes every enrolled project report that its managed rules differ. The plugin is served from the default branch, so its new version reaches people as soon as this merges, before the release does.
 2. Run `python3 -m unittest discover -s tests -t .` on Python 3.10 and a current Python, with the release-gate prerequisites above, and run Pyright 1.1.414, which must report zero errors in standard mode.
 3. Build from a clean checkout with `python3 scripts/build_release.py --tag vX.Y.Z`, which also confirms the tag. The build picks files by pattern, so untracked files matching those patterns can ship. It checks the selected zipapp inputs for redirected paths, and reads the installer template and the Windows launcher separately.
 4. List the archive with `python3 -m zipfile -l dist/orchalyst.pyz` and check that it holds only `__main__.py`, `LICENSE`, `VENDORED.json`, the package's `.py` files, and the vendored modules with their metadata and licenses. For stray files, the tests check only that no path contains `backups/` or `__pycache__`.

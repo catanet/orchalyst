@@ -11,7 +11,7 @@
 
 The notable changes in each release. The application version is set in `orchalyst/__init__.py`. The managed policy version, `1.1`, is separate and changes only when the managed rules do.
 
-## 1.1.0 (unreleased)
+## 1.1.0 - 2026-12-22
 
 Adjustable settings for each role. **Setup now turns on Bypass permissions by default:** coordinator and worker sessions that start afterward run commands and change files without their normal approval prompts. To leave each project's approval modes as they are, run `orchalyst config --worker --approval keep --orchestrator --approval keep` before setup, and again with `--project PROJECT` for a project with an approval setting of its own.
 
@@ -27,6 +27,7 @@ Installing 1.1 changes no project. `check` shows `REVIEW` for every project that
 
 - **Settings.** `orchalyst config` sets each role's agent, model, effort and approval mode, for every project or for one, and shows which values you set. `--only MODEL` runs every worker on one model, `--prefer opus` or `--prefer astra` keeps every tier to that line, and an exact model ID pins a version. `setup` takes the same options and saves them with `--apply`. After a change, `config` names each project that keeps a value of its own or needs setup. The settings are in `~/.orchalyst/config.json`.
 - **Approval modes and the reviewer.** `check` and `setup` cover the approval mode in effect for the coordinator and worker, and the project's reviewer. Setup replaces the reviewer a project has with your setting, but leaves a list of several alone. Both native review triggers stay off.
+- **Claude Code plugin.** In the sessions Orchestrator starts, it refuses a worker, a switch, a fork or an automation that does not fit the project's settings, and any built-in review. It tells a coordinator which settings are in force, and has it ask you when they change. `orchalyst allow` lets one start through, and `orchalyst answer` records a Later. Install it in each Claude account.
 - **Terminal app.** A project's page and **Model routing** show the settings in use.
 
 ### Changed

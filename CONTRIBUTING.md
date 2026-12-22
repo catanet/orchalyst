@@ -22,7 +22,7 @@ Thank you for helping. orchalyst reads private project settings and can change h
 
 - **Platform checks.** CI runs on Ubuntu and on Windows. Selected tests also passed locally on WSL 2 with Python 3.12.3, and tests simulate WSL discovery and SSH arguments, but CI has no dedicated WSL, live SSH or macOS job. Running the commands on those platforms and reporting with the **Platform check** form helps most right now.
 - **Bug reports.** See below.
-- **Fixes and features.** For anything beyond a small fix, open an issue first and describe the problem before the solution. A change to project writes, model routing, review delivery or the install path needs agreement on the design before code, including what users will see and how they recover if it fails.
+- **Fixes and features.** For anything beyond a small fix, open an issue first and describe the problem before the solution. A change to project writes, model routing, what the plugin refuses, review delivery or the install path needs agreement on the design before code, including what users will see and how they recover if it fails.
 - **Documentation** corrections are welcome, through the **Documentation** form or a pull request.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md) describes.
@@ -52,7 +52,7 @@ fix: refuse a stale preview after a concurrent edit
 
 ## Pull requests
 
-Open it against `main` and fill in the [template](.github/pull_request_template.md): what and why, the boundaries the change touches (settings writes, the managed instruction text, review triggers, chat alignment, a host adapter, backups, the installer or release assets, or the vendored libraries, or none), how you tested it, and the platforms you ran it on. Its checklist must be complete before review. Expect questions on any line that changes what is written, where or when. The maintainer merges once the review is resolved.
+Open it against `main` and fill in the [template](.github/pull_request_template.md): what and why, the boundaries the change touches (settings writes, the managed instruction text, review triggers, chat alignment, a host adapter, backups, the plugin's hooks or skill, the installer or release assets, or the vendored libraries, or none), how you tested it, and the platforms you ran it on. Its checklist must be complete before review. Expect questions on any line that changes what is written, where or when. The maintainer merges once the review is resolved.
 
 ## Licensing and conduct
 

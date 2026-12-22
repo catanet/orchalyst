@@ -15,7 +15,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import settings
-from .files import Issue, hold_lock, private_dir, write_private
+from .files import Issue, check_path, hold_lock, private_dir, write_private
 from .settings import AGENTS, ALL_ROLES, FAMILIES, LEVELS, LINES, Role, Settings, parse_model
 from .text import print_line
 
@@ -760,6 +760,28 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
     }
 
 
+def record_issues(h, p):
+    """Say when setup has to write a project's applied record again."""
+    rules = p["config"].get("orchestratorRules", "")
+    if h.external or START not in rules or written_by(rules) != POLICY_VERSION:
+        return []  # Another host keeps its own records, and other rules are flagged already.
+    name = "The record of the applied settings is "
+    file = settings.applied_file(ROOT, p["id"])
+    try:
+        check_path(file)
+    except Issue as exc:  # Removing the file does not always fix a refused path.
+        return [f"{name}unreadable. {exc} Fix that, then run setup again."]
+    try:
+        record = settings.load_applied(ROOT, p["id"])
+    except Issue:
+        return [f"{name}damaged. Remove {file}, then run setup again."]
+    if record is None:
+        return [name + "missing. Run setup again."]
+    if record["rootHash"] != digest(p.get("path")):
+        return [name + "for another folder. Run setup again."]
+    return []
+
+
 def show_check(item):
     print_line(item["project"], "[" + item["profile"] + "]", "REVIEW" if item["issues"] else "OK")
     for issue in item["issues"]:
@@ -775,6 +797,7 @@ def check(args):
     models, missing = h.catalog()
     ss = h.sessions(args.project)
     result = inspect_project(h, p, models, ss, s, args.worker, args.tier, args.requested_model)
+    result["issues"].extend(record_issues(h, p))
     if not args.worker:
         include_reviews(result, h, ss, args.reviews)
     flags, unused = gaps(models, missing, usable(s, result["profile"]))
@@ -874,6 +897,7 @@ def inventory_host(h, history=False):
             p = h.project(pid)
             own = settings.resolve(config, pid)
             result = inspect_project(h, p, models, ss, own)
+            result["issues"].extend(record_issues(h, p))
             if not h.external:
                 used |= usable(own, result["profile"])
             result["defaults"] = {r: saved(p["config"], r) for r in ROLES}
@@ -1109,7 +1133,7 @@ def record_values(record):
 
 
 def record_lines(old, new):
-    """What a restore changes in the applied record. Anyone can edit the one in a backup."""
+    """What an apply changes in the applied record. Anyone can edit the one in a backup."""
     if old == new:
         return []
     if not new:
@@ -1136,7 +1160,11 @@ def bypass_note(pid, s, roles, preview):
     """Say what a change to Bypass means for these roles, where it comes from and what to do."""
     if not roles:
         return ""
-    built_in = s and any(s.sources[role + ".approval"] == "built-in" for role in roles)
+    note = "Bypass permissions lets agents act without asking you."
+    if s and any(s.sources[role + ".approval"] == "built-in" for role in roles):
+        note += " It is orchalyst's built-in default."
+    if not valid_project(pid):
+        return note  # Pasted into a shell, a command with this ID could run something else.
     # `keep` helps only before settings are applied. A restore does not use them.
     keep = s and preview
     # A project's own value beats the defaults, so only naming the project always works.
@@ -1146,15 +1174,9 @@ def bypass_note(pid, s, roles, preview):
         for role in ("worker", "orchestrator", "reviewer")
         if role in roles
     )
-    return (
-        "Bypass permissions lets agents act without asking you. "
-        + ("It is orchalyst's built-in default. " if built_in else "")
-        + (
-            f"To leave approvals as they are: {command}"
-            if keep
-            else f"To change it: {command}, then run setup again."
-        )
-    )
+    if keep:
+        return f"{note} To leave approvals as they are: {command}"
+    return f"{note} To change it: {command}, then run setup again."
 
 
 def current_session(h, pid, sid):
@@ -1773,8 +1795,13 @@ def run_setup(args):
     if s:
         for line in override_lines(previous, config, pid):
             print_line("  " + line)
-    # Setup's record follows from its settings, which are shown. A backup brings its own.
-    recorded = [] if s else record_lines(held, applied)
+    recorded = record_lines(held, applied)
+    if s:
+        # Setup's record follows from its settings, so it has a line only when nothing else does.
+        if old != new or config != previous:
+            recorded = []
+        elif not held:
+            recorded = ["applied record added"]
     for line in changes(old, new) + recorded:
         print_line("  " + line)
     loosened = [role for role in ALL_ROLES if approval(new, role) == BYPASS != approval(old, role)]
