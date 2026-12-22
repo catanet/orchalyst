@@ -1,8 +1,9 @@
 """Answer the hooks of the Claude Code plugin, in the sessions Orchestrator started.
 
 `start` runs before a tool call. It refuses one that would start, switch or fork a session
-that the project's settings do not allow. Only what setup last applied is in force, never the
-current config, so a project that was not set up is never refused anything.
+that the project's settings do not allow, or that would start Orchestrator's built-in reviewer.
+Only what setup last applied is in force, never the current config, so a project that was not
+set up is never refused anything.
 
 `turn` runs on each new turn. It tells an orchestrator what it does not know yet, and says
 nothing twice in one conversation.
@@ -125,8 +126,7 @@ def refusals(items: list[Start], sid: str, here: str) -> list[str]:
     # Another machine has its own settings, so a start there is not checked. One that is not
     # written out could be this machine.
     items = [item for item in items if not item.host or "host" in item.unreadable]
-    # No setting limits a review.
-    starts = [item for item in items if item.kind not in ("config", "review")]
+    starts = [item for item in items if item.kind != "config"]
     if not starts:
         return []
     h, available, used, reasons = Host(START_LIMIT), exceptions("allow"), [], []
@@ -152,8 +152,10 @@ def check(
         applied = in_force(p) if p else None
         if not p or not applied:
             return Verdict(True)
-        # A start is judged before its command runs, so by what holds before a change in it.
-        if "command" not in item.unreadable and any(changes(x, pid, here) for x in items):
+        # A start is judged before its command runs, so by what holds before a change in it. No
+        # change helps a review, nor a start that cannot be read.
+        depends = item.kind != "review" and "command" not in item.unreadable
+        if depends and any(changes(x, pid, here) for x in items):
             return Verdict(False, SEPARATELY.format(item.kind, pid))
         return judge(item, applied, defaults(p), session, available)
     except Exception as exc:
@@ -180,7 +182,7 @@ def place(h, item: Start, sid: str, here: str) -> tuple[str, dict | None]:
         return here, None
     if item.standalone:
         return "", None
-    if item.kind in ("switch", "fork") or (item.kind == "subagent" and item.session):
+    if item.kind in ("switch", "fork") or (item.kind in ("subagent", "review") and item.session):
         session = h.call("session.get", sessionId=item.session or sid)["session"]
         return session.get("projectId", ""), session  # A session can be outside any project.
     return item.project or here, None

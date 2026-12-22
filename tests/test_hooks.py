@@ -168,7 +168,8 @@ class StartTests(StartCase):
         self.assertEqual(hooks.start({"tool_name": "Monitor", "tool_input": {"ws": {}}}), "")
         self.allow(f"ao spawn {ASTRA} --host demo", "ao session fork p-9 --host demo")
         self.allow("ao project set-config p --agent-rules 'Never run ao spawn'")
-        self.allow("ao spawn --standalone " + ASTRA, "ao review trigger p-2 --model gpt-6.3-astra")
+        self.allow("ao spawn --standalone " + ASTRA)
+        self.allow("ao review ls p-2", "ao review trigger p-2 --host demo")
         self.assertEqual(self.h.reads, [])
 
     def test_only_in_a_session_orchestrator_started(self):
@@ -227,6 +228,26 @@ class StartTests(StartCase):
         self.allow("ao subagent start Look --agent codex", "ao subagent start Look --session q-1")
         self.refuse("ao subagent start Look --agent codex --session q-1", "settings for q")
 
+    def test_a_built_in_review_belongs_to_the_project_of_its_session(self):
+        self.h.enroll("p")
+        self.h.enroll("q", rules=INHERIT)
+        self.h.add("r")
+        for sid, pid in (("p-2", "p"), ("q-1", "q"), ("r-1", "r"), ("standalone-1", "")):
+            self.h.run(sid, "claude-code claude-opus-5-5 max", pid=pid)
+        for command in (
+            "ao review trigger",
+            "ao review trigger p-2 --model claude-opus-5-5",
+            "ao review execute --session p-2",
+            "ao review restart p-2",
+            'ao review trigger "$ID"',
+        ):
+            self.refuse(command, "built-in reviewer", OPUS)
+        self.refuse("ao review trigger q-1", "built-in reviewer", "only its saved default")
+        self.allow("ao review trigger r-1", "ao review trigger standalone-1")
+        self.chat("r-1", "r")
+        self.allow("ao review trigger", 'ao review trigger "$ID"')
+        self.refuse("ao review trigger p-2", "built-in reviewer", OPUS)
+
     def test_the_tools_of_orchestrator(self):
         self.h.enroll(only="opus")
         spawn = {"projectId": "p", "harness": "codex", "model": "gpt-6.3-astra", "effort": "max"}
@@ -235,10 +256,12 @@ class StartTests(StartCase):
             ("mcp__ao__call", {"action": "session.spawn", "input": spawn}),
             ("mcp__ao__session_switch", {"sessionId": "p-1", "effort": "high"}),
             ("mcp__ao__subagent_start", {"task": "Look", "agent": "codex"}),
+            ("mcp__ao__review_trigger", {"sessionId": "p-1"}),
+            ("mcp__ao__call", {"action": "review.trigger", "input": {"sessionId": "p-1"}}),
         ):
             with self.subTest(tool):
                 reason = hooks.start({"tool_name": tool, "tool_input": given})
-                self.assertIn("settings for p", reason)
+                self.assertIn("--model claude-opus-5-5", reason)
         given = {"action": "session.list", "input": {}}
         self.assertEqual(hooks.start({"tool_name": "mcp__ao__call", "tool_input": given}), "")
 
@@ -293,10 +316,11 @@ class StartTests(StartCase):
             "ao project set-config p --host demo --model claude-haiku-4-5 && ao spawn",
             "orchalyst setup p --only opus && ao spawn",  # only a preview
             "orchalyst setup p --apply && ao spawn --standalone --agent codex",
-            "orchalyst setup p --apply && ao review trigger p-2",
         )
-        reason = self.refuse("ao project set-config p --permission auto; ao spawn 'x", "be read")
-        self.assertNotIn("two separate commands", reason)
+        # Two commands would not help these.
+        for start, text in (("ao spawn 'x", "be read"), ("ao review trigger", "reviewer posts")):
+            reason = self.refuse("ao project set-config p --permission auto; " + start, text)
+            self.assertNotIn("two separate commands", reason)
         self.chat("r-1", "r")
         self.allow("ao project set-config r --model claude-haiku-4-5 && ao spawn")
 
@@ -394,6 +418,11 @@ class ExceptionTests(StartCase):
         self.permit(ASTRA)
         create = "ao automation create " + ASTRA.replace("--agent", "--harness")
         self.refuse(create, "settings for p", "this automation")
+        self.allow("ao spawn " + ASTRA)
+
+    def test_an_exception_does_not_cover_a_built_in_review(self):
+        self.permit(ASTRA)
+        self.refuse("ao review trigger " + ASTRA, "built-in reviewer")
         self.allow("ao spawn " + ASTRA)
 
     def test_an_exception_does_not_cover_a_start_that_can_repeat(self):
