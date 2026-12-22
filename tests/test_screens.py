@@ -1,28 +1,27 @@
 """Preview, confirmation and recovery with synthetic policy data."""
 
+import io
 import json
 import os
 import tempfile
 import unittest
 from argparse import Namespace
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.helpers import temp_env
 from tests.test_cli import NextTurn
-from tests.test_policy import Fixture
-from orchalyst import core, settings
+from tests.test_policy import Fixture, catalog
+from orchalyst import cli, core, settings
 from orchalyst.app import screens
 from orchalyst.settings import Edit
 
+EMPTY = {"version": 1, "defaults": {}, "projects": {}}
+
 
 class ScreenTests(unittest.TestCase):
-    BYPASS = (
-        "Bypass permissions lets agents act without asking you. It is orchalyst's built-in default. "
-        "To change it: orchalyst config --worker --approval default"
-    )
-
     def test_alignment_and_changes_are_carried_into_confirmation(self):
         fixture = Fixture()
         with patch.object(core, "Host", return_value=fixture):
@@ -39,6 +38,7 @@ class ScreenTests(unittest.TestCase):
             "Auto review PRs: off",
             "Workers request a built-in review: off",
             "Orchestrator instructions: managed block updated",
+            "reviewer codex/unset/unset -> claude-code/claude-opus-5-5/max",
         ):
             self.assertIn((label, ""), preview.lines)
             self.assertIn((label, ""), confirm.lines)
@@ -55,7 +55,7 @@ class ScreenTests(unittest.TestCase):
                 json.dumps({
                     "project": "p",
                     "rootHash": core.digest(fixture.p["path"]),
-                    "expectedHash": core.digest(core.capture(fixture.p["config"])),
+                    "expectedHash": core.digest(core.capture(fixture.p["config"], core.FIRST_MANAGED)),
                     "originalHash": core.digest(original),
                     "before": original,
                     "oldSession": None,
@@ -205,7 +205,9 @@ class ScreenTests(unittest.TestCase):
             ("setup deferred at preflight", busy_at_preflight,
              "Settings unchanged. Idle chat deferred (busy).",
              ("Auto review PRs: off", "Workers request a built-in review: off",
-              "Orchestrator instructions: managed block updated")),
+              "Orchestrator instructions: managed block updated",
+              "WARNING: worker approval auto -> bypass-permissions",
+              "reviewer codex/unset/unset -> claude-code/claude-opus-5-5/max")),
         )
         for name, prepare, outcome, planned in cases:
             fixture = Recorded()
@@ -228,6 +230,7 @@ class ScreenTests(unittest.TestCase):
                 for label in planned:
                     self.assertNotIn(label, text)
                 self.assertFalse([line for line in text if line.startswith("Switch idle chat")])
+                self.assertFalse([line for line in text if line.startswith("Bypass permissions")])
                 self.assertNotIn("Existing conversations may need an idle refresh for new rules.", text)
                 if name.startswith("restore"):
                     self.assertIn((core.pending_message("p"), "warn"), receipt.lines)
@@ -250,44 +253,24 @@ class ScreenTests(unittest.TestCase):
         ])
 
     def test_a_change_to_bypass_is_a_warning_from_preview_to_receipt(self):
-        def setup(args, buf, *, on_start=None):
-            buf.write(
-                f"p adaptive {'APPLY' if args.apply else 'DRY RUN'}\n"
-                "  orchestrator approval bypass-permissions -> default\n"
-                "  worker approval auto -> bypass-permissions\n"
-                f"  note: {self.BYPASS}\n"
-            )
-            args.changed = True
-            return 0
-
-        with patch.object(screens, "setup_output", side_effect=setup):
+        fixture = Fixture()
+        fixture.p["config"]["orchestrator"] = {"agentConfig": {"permissions": "bypass-permissions"}}
+        config = settings.edit(EMPTY, None, Edit(roles={"orchestrator": {"approval": "default"}}))
+        with temp_env(), patch.object(core, "Host", return_value=fixture):
+            settings.save(core.ROOT, config, EMPTY)
             preview = screens.preview("p")
             confirm = screens.open_page(preview.items[-1])
             receipt = screens.open_page(confirm.items[-1])
+        self.assertEqual(receipt.title, "Saved  /  p")
+        note = (
+            "Bypass permissions lets agents act without asking you. It is orchalyst's built-in "
+            "default. To change it: orchalyst config --project p --worker --approval default"
+        )
         for page in (preview, confirm, receipt):
             with self.subTest(page.title):
                 self.assertIn(("WARNING: worker approval auto -> bypass-permissions", "warn"), page.lines)
                 self.assertIn(("orchestrator approval bypass-permissions -> default", ""), page.lines)
-                self.assertIn((self.BYPASS, "warn"), page.lines)
-
-    def test_withheld_receipt_leaves_out_approval_and_reviewer_changes(self):
-        def setup(args, buf, *, on_start=None):
-            buf.write(
-                "p adaptive APPLY\n"
-                "  worker approval auto -> bypass-permissions\n"
-                f"  note: {self.BYPASS}\n"
-                "  reviewer codex/gpt-6.3-astra/high -> claude-code/claude-opus-5-6/max\n"
-                "  settings unchanged. Idle chat deferred (busy).\n"
-            )
-            return 1
-
-        args = Namespace(project="p", action="setup", apply=False)
-        with patch.object(screens, "setup_output", side_effect=setup):
-            receipt = screens.apply(args)
-        self.assertEqual(receipt.lines, [
-            ("Proposed changes not applied. Project settings are unchanged.", "warn"),
-            ("Settings unchanged. Idle chat deferred (busy).", "warn"),
-        ])
+                self.assertIn((note, "warn"), page.lines)
 
 
 class DetailTests(unittest.TestCase):
@@ -304,8 +287,7 @@ class DetailTests(unittest.TestCase):
         }
 
     def test_details_show_the_settings_and_what_is_overridden(self):
-        config = {"version": 1, "defaults": {}, "projects": {}}
-        config = settings.edit(config, None, Edit(only="opus"))
+        config = settings.edit(EMPTY, None, Edit(only="opus"))
         config = settings.edit(config, "p", Edit(roles={"worker": {"effort": "high"}}))
         lines = screens.detail("local", self.inspected(config), False).lines
         start = lines.index(("ORCHALYST SETTINGS", "accent"))
@@ -317,6 +299,82 @@ class DetailTests(unittest.TestCase):
             ("Workers        only the configured worker", ""),
             ("               your defaults", "muted"),
         ])
+
+    def test_details_do_not_guess_the_settings_of_another_host(self):
+        lines = screens.detail("wsl:demo", self.inspected(EMPTY), False).lines
+        start = lines.index(("ORCHALYST SETTINGS", "accent"))
+        self.assertEqual(lines[start + 1 : lines.index(("ACTIVE COORDINATORS", "accent"))], [
+            ("This host keeps its own settings. Run orchalyst there to see them.", "muted"),
+        ])
+
+
+class ModelPageTests(unittest.TestCase):
+    """What runs where no project has its own settings."""
+
+    def lines(self, *changes, missing=()):
+        config = EMPTY
+        for pid, change in changes:
+            config = settings.edit(config, pid, change)
+        models = {key: model for key, model in catalog().items() if model["id"] not in missing}
+        host = Fixture()
+        with temp_env(), patch.object(host, "catalog", return_value=(models, [])), patch.object(
+            core, "Host", return_value=host
+        ):
+            settings.save(core.ROOT, config, EMPTY)
+            return screens.model_page().lines
+
+    def tiers(self, lines):
+        start = next(i for i, line in enumerate(lines[1:], 1) if line[1] == "accent")
+        return [text for text, _ in lines[start:-1]]
+
+    def test_built_in_settings_name_the_exact_models(self):
+        lines = self.lines(("p", Edit(only="opus")))
+        self.assertEqual(lines[:5], [
+            ("SETTINGS FOR ALL PROJECTS", "accent"),
+            ("Orchestrator   claude-code / claude-opus-5-5 / xhigh / bypass-permissions", ""),
+            ("Worker         codex / gpt-6.3-astra / max / bypass-permissions", ""),
+            ("Reviewer       claude-code / claude-opus-5-5 / max / keep", ""),
+            ("Workers        by task", ""),
+        ])
+        self.assertEqual(self.tiers(lines), [
+            "COMPLEX", "gpt-6.3-astra   high / xhigh / max", "claude-opus-5-5   high / xhigh / max",
+            "STANDARD", "gpt-6.2-sol   low / medium / high", "claude-sonnet-5-5   low / medium / high",
+            "MECHANICAL", "gpt-6.1-terra   low", "claude-haiku-5-5   low",
+        ])
+
+    def test_tiers_follow_the_mode_and_the_preference(self):
+        lines = self.lines((None, Edit(prefer="opus")))
+        self.assertIn(("Workers        by task, prefer opus", ""), lines)
+        self.assertIn(("               agent, model: your defaults", "muted"), lines)
+        self.assertEqual(self.tiers(lines), [
+            "COMPLEX", "claude-opus-5-5   high / xhigh / max",
+            "STANDARD", "claude-sonnet-5-5   low / medium / high",
+            "MECHANICAL", "claude-haiku-5-5   low",
+        ])
+        lines = self.lines((None, Edit(only="opus")))
+        self.assertIn(("Workers        only the configured worker", ""), lines)
+        self.assertEqual(self.tiers(lines), ["EVERY TASK", "claude-opus-5-5   max"])
+
+    def test_a_role_this_host_cannot_run_is_a_warning(self):
+        lines = self.lines((None, Edit(only="astra")), missing=("gpt-6.3-astra",))
+        self.assertIn(("worker: codex does not offer astra at max.", "warn"), lines)
+        self.assertEqual(self.tiers(lines), [
+            "EVERY TASK", "No verified model available. Ask before delegating.",
+        ])
+
+
+class HelpTests(unittest.TestCase):
+    def test_every_command_on_the_help_screen_exists(self):
+        commands = [text.split()[1] for text, style in screens.help_page().lines if style == "accent"]
+        self.assertIn("config", commands)
+        for command in commands:
+            with (
+                self.subTest(command=command),
+                redirect_stdout(io.StringIO()),
+                self.assertRaises(SystemExit) as done,
+            ):
+                cli.run([command, "--help"])
+            self.assertEqual(done.exception.code, 0)
 
 
 class HostLabelTests(unittest.TestCase):

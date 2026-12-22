@@ -1,5 +1,6 @@
 """Check Orchestrator policy. Run without arguments for the interactive menu.
-Setup and restore preview changes unless you specify --apply."""
+Config saves a settings change at once, without touching a project. Setup and restore preview
+changes unless you specify --apply."""
 
 import argparse
 import io
@@ -8,10 +9,12 @@ import re
 import sys
 from typing import NoReturn
 
-from . import __version__, hooks
+from . import __version__, core, hooks, settings
 from .core import FAMILIES, Issue, check, emit, inventory, setup, valid_project
-from .settings import EFFORTS, MODEL
+from .options import add_settings_options, read_change
 from .text import clean, print_line
+
+FAILURES = (Issue, OSError, ValueError, TypeError, KeyError, AttributeError)
 
 
 class UsageError(Exception):
@@ -58,7 +61,7 @@ def main():
             parser.print_usage(sys.stderr)
             print_line(f"{parser.prog}: error:", message, file=sys.stderr)
         return 2
-    except (Issue, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+    except FAILURES as exc:
         message = str(exc) if isinstance(exc, Issue) else "Operation not verified."
         if "--json" in args:
             emit({"error": "runtime_error", "message": message})
@@ -98,8 +101,20 @@ def run(args_in):
         metavar="LABEL=ALIAS",
         help="Open a read-only SSH connection to a configured alias. Repeat for more hosts.",
     )
-    for command in (ck, inv):
+    config = sub.add_parser(
+        "config",
+        help="Show or change what each role runs. A change is saved at once.",
+        description="Show what each role runs, or save a change at once. A project changes only "
+        "when you run setup, so config then names the ones that do not match yet.",
+    )
+    config.add_argument(
+        "--project", metavar="ID",
+        help="Settings of this project only. Without it, your defaults for all projects.",
+    )
+    add_settings_options(config)
+    for command in (ck, inv, config):
         command.add_argument("--json", action="store_true", help="Print results or errors as JSON.")
+    for command in (ck, inv):
         command.add_argument(
             "--reviews",
             action="store_true",
@@ -118,6 +133,12 @@ def run(args_in):
         s.add_argument(
             "--apply", action="store_true", help="Save the previewed changes and verify."
         )
+        if name == "setup":
+            s.description = (
+                "Set up one local project. Dry run by default. Settings options become this "
+                "project's own settings, and are saved only with --apply."
+            )
+            add_settings_options(s)
     clear = sub.add_parser(
         "clear-pending",
         help="Archive a stale switch record for the current chat. Dry run by default.",
@@ -135,7 +156,7 @@ def run(args_in):
     permit.add_argument("project", help="Project ID on this host.")
     permit.add_argument("--agent", required=True, help="Agent of the session to start.")
     permit.add_argument("--model", required=True, help="Its exact model ID.")
-    permit.add_argument("--effort", required=True, choices=EFFORTS, help="Its effort.")
+    permit.add_argument("--effort", required=True, choices=settings.EFFORTS, help="Its effort.")
     permit.add_argument("--reason", required=True, help="Why, in a few words. The owner sees it.")
     reply = sub.add_parser(
         "answer",
@@ -163,11 +184,14 @@ def run(args_in):
         return inventory(args)
     if args.action == "hook":
         return hooks.run_hook(args.event)
-    if not args.project or not valid_project(args.project):
+    everywhere = args.action == "config" and args.project is None
+    if not everywhere and not (args.project and valid_project(args.project)):
         command.error("Provide a valid project ID.")
+    if args.action == "config":
+        return run_config(args, read_change(config, args))
     if args.action == "allow":
         for name in ("agent", "model"):
-            if not re.fullmatch(MODEL, getattr(args, name)):
+            if not re.fullmatch(settings.MODEL, getattr(args, name)):
                 command.error(f"--{name} must be one name.")
         args.reason = clean(" ".join(args.reason.split()))
         if not args.reason:
@@ -183,4 +207,67 @@ def run(args_in):
                 "Supply both --worker and --tier. Only specialist requires --requested-model."
             )
         return check(args)
+    if args.action == "setup":
+        args.change = read_change(command, args)
     return setup(args)
+
+
+def run_config(args, change: settings.Edit | None) -> int:
+    """Show the settings, or save a change to them at once. No project is written."""
+    pid = args.project
+    previous = settings.load(core.ROOT)
+    config = previous if change is None else settings.edit(previous, pid, change)
+    old, new = (settings.as_dict(settings.resolve(c, pid)) for c in (previous, config))
+    if config != previous:
+        settings.save(core.ROOT, config, previous)
+    if args.json:
+        emit({**new, "project": pid})
+        return 0
+    print_line("orchalyst settings for", f"project {pid}" if pid else "all projects")
+    if change is None:
+        show_settings(new)
+        return 0
+    lines = settings.changed_values(old, new)
+    for line in lines:
+        print_line("  " + line)
+    if config == previous:
+        print_line("  no settings changes")
+    else:
+        print_line("  saved" if lines else "  saved, with the same values")
+    name_projects(config, pid)
+    return 0
+
+
+def show_settings(plain):
+    rows = settings.overview(plain)
+    width = max(len(value) for _, value, _ in rows)
+    for label, value, origin in rows:
+        print_line(f"  {label:12}  {value:{width}}  {origin}".rstrip())
+
+
+def name_projects(config, pid):
+    """Name each enrolled project that setup would now change. The save stands if this fails."""
+    try:
+        h = core.Host()
+        models, _ = h.catalog()
+        rows = [{"id": pid}] if pid else h.get("project", "ls", "--json")["projects"] or []
+        ids = [row["id"] for row in rows]
+    except FAILURES as exc:
+        print_line("  projects not checked:", reason(exc))
+        return
+    for project in ids:
+        try:
+            p = h.project(project)
+            enrolled = core.rule_parts(p["config"].get("orchestratorRules", ""))[1]
+            if not enrolled and not pid:
+                continue
+            mode, _ = core.source_rules(p)
+            wanted = core.proposed(p, models, mode, settings.resolve(config, project))
+            if wanted != p["config"]:
+                print_line(f"  {project} does not match yet. Run: orchalyst setup {project}")
+        except FAILURES as exc:
+            print_line(f"  {project} not checked:", reason(exc))
+
+
+def reason(exc):
+    return str(exc) if isinstance(exc, Issue) else type(exc).__name__

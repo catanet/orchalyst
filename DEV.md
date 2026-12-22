@@ -19,6 +19,7 @@
 <p>
   <a href="#development-setup"><b>Setup</b></a> ·
   <a href="#trying-a-change-safely"><b>Try a change</b></a> ·
+  <a href="#try-the-plugin"><b>Try the plugin</b></a> ·
   <a href="#test-a-release-locally"><b>Test a release</b></a> ·
   <a href="#vendored-libraries"><b>Vendored libraries</b></a> ·
   <a href="#readme-images"><b>README images</b></a> ·
@@ -47,10 +48,10 @@ npx --yes pyright@1.1.414                                    # the type check (n
 
 ## Trying a change safely
 
-A development build reads real Orchestrator projects, and with `--apply` it changes them. Keep it away from your real work:
+A development build reads real Orchestrator projects, changes them with `--apply`, and saves `config` changes to your real settings file. Keep it away from your real work:
 
 1. **Use an isolated Orchestrator.** Try a real setup or restore only on a project registered for testing, on a host whose Orchestrator holds nothing you need, such as a separate machine, VM or WSL distribution.
-2. **Keep one scratch home for the whole exercise.** Setup writes its backups under the home it runs with, and restore looks for them there, so create the home once and keep it until you have restored. Run every command through `env -i`: a different HOME alone can still reach the real daemon through inherited Orchestrator variables.
+2. **Keep one scratch home for the whole exercise.** `config` and setup write settings and backups under the home they run with, and restore looks for backups there, so create the home once and keep it until you have restored. Run every command through `env -i`: a different HOME alone can still reach the real daemon through inherited Orchestrator variables.
 3. **Preview, apply, then undo.** Preview without `--apply` until it shows only what you expect, then apply, check, and restore the backup that setup printed, all from the same home.
 
 ```sh
@@ -66,6 +67,13 @@ To exercise code with no daemon at all, use the test doubles rather than trimmin
 
 With no arguments, `python3 -m orchalyst` opens the terminal app when stdin and stdout are terminals, `TERM` is not `dumb` and `CI` is unset; otherwise it prints help. Home and Help need no daemon. **Projects**, **Model routing**, **PR reviews** and the project lists under **Set up or update** and **Restore a backup** read the host when you open them.
 
+### Try the plugin
+
+`tests/test_plugin.py` runs the hooks as Claude Code does, through `hooks/hooks.json` and `hooks/launch.sh`, with the synthetic `ao`. To try them in a real chat, use an isolated Orchestrator as above, and there:
+
+1. **Install the command from your build,** with `sh dist/install.sh`. The hooks run the `orchalyst` they find on `PATH` or in `~/.local/bin`, not your clone, so repeat this after a change to the Python code.
+2. **Add your clone** in the Claude account that Orchestrator uses: `/plugin marketplace add /path/to/your/clone`, then `/plugin install orchalyst@orchalyst`. Claude Code loads it in place, so a change to `hooks/` or `skills/` counts from the next session, or after `/reload-plugins`.
+
 ## Test a release locally
 
 ```sh
@@ -80,7 +88,7 @@ env -i HOME="$scratch" PATH="/usr/local/bin:/usr/bin:/bin" TERM=xterm-256color "
 
 The checked-in `install.sh` is a template and refuses to run; only the generated `dist/install.sh` carries the program. `--out DIR` builds somewhere else, and `--tag vX.Y.Z` stops unless the tag matches the application version.
 
-The release tests cover a piped install, a repeat install, keeping an earlier `orch-policy` command and its backups, a truncated or corrupted installer, a version mismatch, an existing command that is a regular file or a symbolic link to another program, a redirected install folder, new PATH folders under several umasks, and keyboard navigation of the installed app in a pseudo-terminal. They also run the release workflow's shell steps against a fake `gh`, covering the draft, tag and CI checks before and after upload. `tests/test_ui.py` and `tests/test_screens.py` drive the app's key bindings and screens: page keys and resizing, Enter on an off-screen selection, Esc dismissing a read, quitting during reads and saves, the confirmation's review lock and its reset after a resize, and the `WARNING:` prefix on a review trigger that would be turned back on. To test real configuration changes, use an isolated Orchestrator as described above.
+The release tests cover a piped install, a repeat install, keeping an earlier `orch-policy` command and its backups, a truncated or corrupted installer, a version mismatch, an existing command that is a regular file or a symbolic link to another program, a redirected install folder, new PATH folders under several umasks, and keyboard navigation of the installed app in a pseudo-terminal. They also run the release workflow's shell steps against a fake `gh`, covering the draft, tag and CI checks before and after upload. `tests/test_ui.py` and `tests/test_screens.py` drive the app's key bindings and screens: page keys and resizing, Enter on an off-screen selection, Esc dismissing a read, quitting during reads and saves, the confirmation's review lock and its reset after a resize, and the `WARNING:` prefix on a change to Bypass permissions and on a review trigger that would be turned back on. To test real configuration changes, use an isolated Orchestrator as described above.
 
 ## Vendored libraries
 
@@ -98,7 +106,7 @@ env -i HOME="$(mktemp -d)" PATH="$PATH" LANG=C.UTF-8 python3 scripts/capture_app
 
 The install command serves whichever release is marked latest, so a release must carry its assets before it is published.
 
-1. Set the version in `orchalyst/__init__.py`, in the README's version badge and in [CHANGELOG.md](CHANGELOG.md), in the change that ships it, and regenerate `.github/assets/terminal.svg`. Change `POLICY_VERSION` in `core.py` only when the managed rules change; a new value makes every enrolled project report that its managed rules differ.
+1. Set the version in `orchalyst/__init__.py` and `.claude-plugin/plugin.json`, which a test keeps equal, in the README's version badge and home screen alt text, and in [CHANGELOG.md](CHANGELOG.md), in the change that ships it, and regenerate `.github/assets/terminal.svg`. Change `POLICY_VERSION` in `core.py` only when the managed rules change; a new value makes every enrolled project report that its managed rules differ. The plugin is served from the default branch, so its new version reaches people as soon as this merges, before the release does.
 2. Run `python3 -m unittest discover -s tests -t .` on Python 3.10 and a current Python, with the release-gate prerequisites above, and run Pyright 1.1.414, which must report zero errors in standard mode.
 3. Build from a clean checkout with `python3 scripts/build_release.py --tag vX.Y.Z`, which also confirms the tag. The build picks files by pattern, so untracked files matching those patterns can ship. It checks the selected zipapp inputs for redirected paths, and reads the installer template and the Windows launcher separately.
 4. List the archive with `python3 -m zipfile -l dist/orchalyst.pyz` and check that it holds only `__main__.py`, `LICENSE`, `VENDORED.json`, the package's `.py` files, and the vendored modules with their metadata and licenses. For stray files, the tests check only that no path contains `backups/` or `__pycache__`.

@@ -14,7 +14,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .files import Issue, read_private, remove_private, replace_private
+from .files import Issue, check_path, read_private, remove_private, replace_private
 
 FAMILIES = {
     "complex": ("astra", "opus"),
@@ -306,9 +306,13 @@ def valid_applied(record: object, pid: str) -> bool:
 def load_applied(root: Path, pid: str) -> dict | None:
     """Read the settings last applied to a project. None if there is no record."""
     file = applied_file(root, pid)
-    record = read_private(file)
-    if record is not None and not valid_applied(record, pid):
-        raise Issue(f"{file} does not record settings applied to {pid}. Remove it, then run setup.")
+    check_path(file)  # Outside the try: removing the file does not fix a refused path.
+    try:
+        record = read_private(file)
+        if record is not None and not valid_applied(record, pid):
+            raise Issue(f"{file} does not record settings applied to {pid}.")
+    except Issue as exc:
+        raise Issue(f"{exc} Remove it, then run setup.") from None
     return record
 
 
