@@ -9,9 +9,25 @@
 
 # Changelog
 
-The notable changes in each release. The application version is set in `orchalyst/__init__.py`. The managed policy version, `1.0`, is separate and changes only when the managed rules do.
+The notable changes in each release. The application version is set in `orchalyst/__init__.py`. The managed policy version, `1.1`, is separate and changes only when the managed rules do.
 
 ## 1.1.0 (unreleased)
+
+Adjustable settings for each role. **Setup now turns on Bypass permissions by default:** coordinator and worker sessions that start afterward run commands and change files without their normal approval prompts. To leave each agent on its own permission settings instead, run `orchalyst config --worker --approval default --orchestrator --approval default` before setup.
+
+### Added
+
+- **Settings.** `orchalyst config` sets each role's agent, model, effort and approval mode, for every project or for one, and shows which values you set. `--only MODEL` runs every worker on one model, `--prefer opus` or `--prefer astra` keeps every tier to that line, and an exact model ID pins a version. `setup` takes the same options and saves them with `--apply`. The settings are in `~/.orchalyst/config.json`.
+- **Approval modes and the reviewer.** `check` and `setup` cover the approval mode of the coordinator and worker, and the project's reviewer. Both native review triggers stay off.
+- **Terminal app.** A project's page and **Model routing** show the settings in use.
+
+### Changed
+
+- **Effort.** The coordinator's default is xHigh instead of High, and a live coordinator must match its configured effort exactly. High, xHigh and Max all passed before.
+- **Precedence.** The managed instructions put these settings above `CLAUDE.md`, `AGENTS.md` and other project files on agent, model, effort and approval.
+- **Policy version.** The managed rules are now `1.1`, so `check` flags every enrolled project until you run setup for it again.
+- **Backups.** They cover the reviewer too, seven settings instead of six. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
+- **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference there is a note instead of a flag.
 
 ## 1.0.0 - 2026-12-21
 

@@ -135,6 +135,22 @@ class EditTests(unittest.TestCase):
         _, s = self.edited(Edit(only="example-1", roles={"worker": {"agent": "codex"}}))
         self.assertEqual((s.mode, s.worker.agent, s.worker.model), ("only", "codex", "example-1"))
 
+    def test_a_family_name_may_have_any_letter_case(self):
+        for change in (
+            Edit(only="Opus"),
+            Edit(only="OPUS", roles={"worker": {"agent": "claude-code"}}),
+            Edit(only="opus", roles={"worker": {"model": "Opus"}}),
+            Edit(roles={"worker": {"model": "Opus"}}),
+        ):
+            with self.subTest(change=change):
+                _, s = self.edited(change)
+                self.assertEqual((s.worker.agent, s.worker.model), ("claude-code", "opus"))
+        with self.assertRaisesRegex(files.Issue, "codex does not run opus"):
+            self.edited(Edit(roles={"worker": {"agent": "codex", "model": "Opus"}}))
+        # The catalog decides how an exact ID is written.
+        _, s = self.edited(Edit(roles={"worker": {"agent": "codex", "model": "Example-1"}}))
+        self.assertEqual(s.worker.model, "Example-1")
+
     def test_only_sets_the_worker_and_the_mode(self):
         config, s = self.edited(Edit(only="opus"))
         self.assertEqual((s.mode, s.prefer), ("only", ""))
@@ -435,6 +451,7 @@ class FileTests(StateTests):
             (worker('{"agent": {}, "model": "opus"}'), "defaults.worker.agent must be one of"),
             (worker('{"agent": "codex", "model": 5}'), "defaults.worker.model must be"),
             (worker('{"agent": "codex", "model": "opus"}'), "codex does not run opus"),
+            (worker('{"agent": "codex", "model": "Opus"}'), "codex does not run opus"),
             ('{"version": 1, "defaults": {"mode": "only"}}', "must set mode and prefer together"),
             (
                 '{"version": 1, "defaults": {"mode": "by-task", "prefer": "none"}}',
@@ -457,12 +474,30 @@ class FileTests(StateTests):
                 self.assertIn(str(self.file), str(caught.exception))
                 self.assertEqual(self.file.read_text(encoding="utf-8"), text)
 
+    def test_the_advice_to_remove_the_file_says_what_the_defaults_allow(self):
+        self.put('{"version": 1, "defaults": {"worker": {"approvel": "default"}}}')
+        with self.assertRaisesRegex(
+            files.Issue, r"or remove it to use the built-in defaults, which turn on Bypass permissions\.$"
+        ):
+            settings.load(self.root)
+
     def test_a_hand_edited_file_may_leave_sections_out(self):
         self.put('\ufeff{"version": 1, "defaults": {"worker": {"effort": "high"}}}')
         config = settings.load(self.root)
         self.assertEqual(config, {**EMPTY, "defaults": {"worker": {"effort": "high"}}})
         self.store(Edit(only="opus"), "p")
         self.assertEqual(settings.resolve(settings.load(self.root), "p").worker.effort, "high")
+
+    def test_a_hand_written_family_name_may_have_any_letter_case(self):
+        opus, haiku = (
+            {"worker": {"agent": "claude-code", "model": model}} for model in ("Opus", "Haiku")
+        )
+        self.put(json.dumps({"version": 1, "defaults": opus, "projects": {"p": haiku}}))
+        config = settings.load(self.root)
+        self.assertEqual(settings.resolve(config).worker.model, "opus")
+        self.assertEqual(settings.resolve(config, "p").worker.model, "haiku")
+        # The next save still recognizes the file it read.
+        self.store(Edit(only="opus"))
 
     def test_only_a_regular_file_is_read_or_replaced(self):
         self.file.mkdir(parents=True)
@@ -537,6 +572,8 @@ class AppliedTests(StateTests):
                 with self.assertRaises(files.Issue) as caught:
                     settings.load_applied(self.root, "p")
                 self.assertIn(str(self.file), str(caught.exception))
+                # Setup and restore both read the record, so the advice has to fit either one.
+                self.assertRegex(str(caught.exception), r"\. Remove it, then try again\.$")
 
     @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
     def test_a_symbolic_link_is_refused(self):
@@ -549,7 +586,8 @@ class AppliedTests(StateTests):
             lambda: settings.save_applied(self.root, "p", self.record),
             lambda: settings.save_applied(self.root, "p", None),
         ):
-            with self.assertRaisesRegex(files.Issue, "symbolic link.*applied-"):
+            # Removing the record would not help if the link is the folder.
+            with self.assertRaisesRegex(files.Issue, r"symbolic link.*applied-\w+\.json\.$"):
                 use()
         self.assertTrue(self.file.is_symlink())
         self.assertEqual(json.loads(target.read_text(encoding="utf-8")), self.record)

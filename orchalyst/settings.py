@@ -14,7 +14,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .files import Issue, read_private, remove_private, replace_private
+from .files import Issue, check_path, read_private, remove_private, replace_private
 
 FAMILIES = {
     "complex": ("astra", "opus"),
@@ -105,6 +105,11 @@ def pinned(model: str) -> bool:
     return model not in AGENTS
 
 
+def normalized(model: str) -> str:
+    """Write a family name in lowercase, so Opus is not taken for an exact ID. Keep an ID as it is."""
+    return model.lower() if model.lower() in AGENTS else model
+
+
 def only_keys(value, keys, where):
     if not isinstance(value, dict):
         raise Issue(f"{where} must be an object.")
@@ -119,7 +124,10 @@ def one_of(value, choices, where):
 
 
 def check_layer(layer, where):
-    """Refuse a key, a value or half of a pair that resolve() would have to guess about."""
+    """Refuse a key, a value or half of a pair that resolve() would have to guess about.
+
+    It also puts family names in lowercase, so that every layer has one spelling.
+    """
     only_keys(layer, (*ALL_ROLES, "mode", "prefer"), where)
     for role in ALL_ROLES:
         fields, name = layer.get(role, {}), f"{where}.{role}"
@@ -131,6 +139,7 @@ def check_layer(layer, where):
             one_of(agent, tuple(MAIN_FAMILY), name + ".agent")
             if not isinstance(model, str) or not re.fullmatch(MODEL, model):
                 raise Issue(f"{name}.model must be a family or an exact model ID.")
+            model = fields["model"] = normalized(model)
             if AGENTS.get(family(model) or "", agent) != agent:
                 raise Issue(f"{name}: {agent} does not run {model}.")
         for key, choices in (("effort", EFFORTS), ("approval", APPROVALS)):
@@ -162,7 +171,10 @@ def load(root: Path) -> dict:
         for pid, layer in config["projects"].items():
             check_layer(layer, f"projects.{pid}")
     except Issue as exc:
-        raise Issue(f"{exc} Correct {file}, or remove it to use the built-in defaults.") from None
+        raise Issue(
+            f"{exc} Correct {file}, or remove it to use the built-in defaults, which turn on "
+            "Bypass permissions."
+        ) from None
     return config
 
 
@@ -228,10 +240,14 @@ def edit(config: dict, pid: str | None, change: Edit) -> dict:
         layer.pop("prefer", None)
 
     roles = {role: dict(fields) for role, fields in change.roles.items()}
+    for fields in roles.values():
+        if "model" in fields:
+            fields["model"] = normalized(fields["model"])
     if change.only:
+        only = normalized(change.only)
         worker = roles.setdefault("worker", {})
-        if worker.setdefault("model", change.only) != change.only:
-            raise Issue(f"--only {change.only} and the worker model {worker['model']} differ.")
+        if worker.setdefault("model", only) != only:
+            raise Issue(f"--only {only} and the worker model {worker['model']} differ.")
         layer.update(mode="only", prefer="")
     elif change.prefer:
         worker = roles.setdefault("worker", {})
@@ -306,9 +322,13 @@ def valid_applied(record: object, pid: str) -> bool:
 def load_applied(root: Path, pid: str) -> dict | None:
     """Read the settings last applied to a project. None if there is no record."""
     file = applied_file(root, pid)
-    record = read_private(file)
-    if record is not None and not valid_applied(record, pid):
-        raise Issue(f"{file} does not record settings applied to {pid}. Remove it, then run setup.")
+    check_path(file)  # Outside the try: removing the file does not fix a refused path.
+    try:
+        record = read_private(file)
+        if record is not None and not valid_applied(record, pid):
+            raise Issue(f"{file} does not record settings applied to {pid}.")
+    except Issue as exc:
+        raise Issue(f"{exc} Remove it, then try again.") from None
     return record
 
 
