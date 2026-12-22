@@ -413,24 +413,26 @@ class JudgeTests(unittest.TestCase):
 
     def test_the_built_in_reviewer_is_refused(self):
         reason = (
-            "Orchestrator's built-in reviewer posts on the PR under the user's account. Start a "
-            "private review worker instead: a worker whose name starts with 'Review:'"
+            "Orchestrator's built-in reviewer posts on the PR under the user's account, so it "
+            "stays off here. If you are a worker, tell your orchestrator that the work is ready "
+            "for review. If you only relay for another project, ask your parent. If you "
+            "coordinate this project, start a private review worker: a worker whose name starts "
+            "with 'Review:'. "
         )
-        use = ", with the project's reviewer setting. Use "
         auto, bypass = {"approval": "auto"}, {"approval": "bypass-permissions"}
         default = (
-            ". This project uses only its saved default. Start a worker without --agent, --model, "
+            "This project uses only its saved default. Start a worker without --agent, --model, "
             "--effort and --permission."
         )
-        tiers = self.judge(the_start("ao spawn " + SOL)).reason.split(" / max")[1]
+        tiers = self.judge(the_start("ao spawn " + SOL)).reason.split(" / max. ")[1]
         for record, saved, options in (
-            (applied(), {}, f"{use}{OPUS}."),
-            (applied(mode="only"), {}, f"{use}{OPUS}."),
-            (applied(reviewer={"effort": "low"}), {}, f"{use}{OPUS.replace('max', 'low')}."),
-            (applied(worker=auto), bypass, f"{use}{OPUS.replace('--e', '--permission auto --e')}."),
+            (applied(), {}, f"Use {OPUS}."),
+            (applied(mode="only"), {}, f"Use {OPUS}."),
+            (applied(reviewer={"effort": "low"}), {}, f"Use {OPUS.replace('max', 'low')}."),
+            (applied(worker=auto), bypass, f"Use {OPUS.replace('--e', '--permission auto --e')}."),
             (applied("inherit"), {}, default),
             (applied(reviewer=NOVA), {}, tiers),
-            (applied(mode="only", reviewer=NOVA), {}, f". Use {ASTRA}."),
+            (applied(mode="only", reviewer=NOVA), {}, f"Use {ASTRA}."),
             (applied("inherit", reviewer=NOVA), {}, default),
         ):
             # Not even an exception for what the reviewer would run covers it.

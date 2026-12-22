@@ -23,8 +23,10 @@ _WRITE_OUT = "Write every value out in the command itself."
 _ONE_START = " A one-time exception covers one start, not an automation, since its runs repeat."
 _ONE_COMMAND = "A one-time exception covers one start. Write this start as a single command."
 _PRIVATELY = (
-    "Orchestrator's built-in reviewer posts on the PR under the user's account. Start a private "
-    f"review worker instead: a worker whose name starts with '{REVIEW}'"
+    "Orchestrator's built-in reviewer posts on the PR under the user's account, so it stays off "
+    "here. If you are a worker, tell your orchestrator that the work is ready for review. If you "
+    "only relay for another project, ask your parent. If you coordinate this project, start a "
+    f"private review worker: a worker whose name starts with '{REVIEW}'."
 )
 _LEADS = {
     "worker": "Use ",
@@ -88,9 +90,8 @@ def judge(
     if start.kind == "review":
         choices = _choices(applied, saved, "worker", REVIEW)
         reviewer = [choice for choice in choices if choice.use == "review"]
-        setting = ", with the project's reviewer setting" if reviewer else ""
         options = _instead("worker", "worker", {}, reviewer or choices, applied, saved)
-        return Verdict(False, f"{_PRIVATELY}{setting}. {options}")
+        return Verdict(False, f"{_PRIVATELY} {options}")
 
     given = {field: getattr(start, field) for field in FIELDS if getattr(start, field)}
     # None is a value that is given but cannot be read, so it fits nothing.
