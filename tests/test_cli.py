@@ -1359,6 +1359,11 @@ class ConfigTests(CliCase):
         layer = {"worker": {"effort": "low"}}
         by_hand = {"version": 1, "defaults": {}, "projects": {HOSTILE: layer, "x;id": layer}}
         settings.save(core.ROOT, by_hand, settings.load(core.ROOT))
+        out, _ = self.invoke(0, "config")
+        self.assertEqual(
+            out.splitlines()[-1],
+            "  projects with their own settings: demo]0;title[2J31mend, x;id",
+        )
         out, _ = self.invoke(0, "config", "--reset")
         self.assertIn("  demo]0;title[2J31mend keeps its own settings: worker effort low", out)
         self.assertIn("  x;id keeps its own settings: worker effort low", out.splitlines())
