@@ -8,6 +8,7 @@ input=$(cat) # first, since Claude Code reports a hook that leaves its input unr
 [ -n "${AO_SESSION_ID-}" ] && [ -n "${AO_PROJECT_ID-}" ] || exit 0
 
 if [ "$1" = start ]; then
+    # Known limit: "ao" built from variables or substitutions. This prevents drift, not attacks.
     case $input in
         # A dot before "ao" or a slash or hyphen after it makes it a folder, such as ~/.ao/data.
         *[!.][Aa][Oo][!/-]* | *'"mcp__'*) ;;

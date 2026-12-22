@@ -41,7 +41,7 @@ Offer up to four choices:
 | Yes, use these | `orchalyst setup PROJECT` |
 | Workers: only Opus | `orchalyst setup PROJECT --only opus` |
 | Workers: pick by task | `orchalyst setup PROJECT --by-task` |
-| Keep Opus X.Y | `orchalyst setup PROJECT --orchestrator --model claude-opus-X-Y`, which also holds for every other role that uses Opus |
+| Keep Opus X.Y | `orchalyst setup PROJECT --orchestrator --model claude-opus-X-Y`, which pins Opus X.Y for the whole project: orchalyst uses a pinned version for every role on Opus |
 | Run yourself on Max | `orchalyst setup PROJECT --orchestrator --effort max` |
 | Later, or the question skipped | `orchalyst answer "$AO_PROJECT_ID" later`, then stop. For another project, just stop |
 | Don't manage this project | `orchalyst answer PROJECT unmanaged`, then stop |
