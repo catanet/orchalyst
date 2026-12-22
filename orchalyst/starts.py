@@ -129,7 +129,7 @@ _RUNNERS = {
     **dict.fromkeys(("command", "nohup", "setsid", "trap"), ("", "", 0)),
     "env": ("Cu", "chdir unset", 0),
     "exec": ("a", "", 0),
-    "flock": ("Ew", "conflict-exit-code timeout", 1),
+    "flock": ("Ew", "conflict-exit-code timeout wait", 1),
     "nice": ("n", "adjustment", 0),
     "script": (
         "BEIOTmo",
@@ -162,7 +162,7 @@ _SHELL_VALUE = re.compile(r"[-+]\w*[oO]|--(?:rcfile|init-file)")
 _ASSIGNMENT = re.compile(r"(\w+)(?:\[[^]]*\])?\+?=")
 _MARKER = re.compile(r" (?:-\w*I ?|-i|--replace=?)(\S*)")
 _GAP = re.compile(r"(?:[ \t]|\\\n|#.*)*")
-_REDIRECTION = re.compile(r"(?:\d+|&|\{\w+\})?(<<<|<<-?|[<>]&|<>|>>|>\||[<>](?!\())")
+_REDIRECTION = re.compile(r"(\d+|&|\{\w+\})?(<<<|<<-?|[<>]&|<>|>>|>\||[<>](?!\())")
 _WORD_END = " \t\n;&|()<>"
 _PLAIN = re.compile(r"""[^\s\\'"$`;&|()<>}]+""")
 _SINGLE_QUOTED = re.compile(r"'([^']*)'")
@@ -279,9 +279,11 @@ class _Reader:
                 self.left -= 10 * len(words)
                 if self.left < 0:
                     break
-                word = words[at].replace(f"\0{name}\0", text)
-                if word != text or isinstance(words[at], _Quoted) and name[:1] != "@":
-                    word = shlex.quote(word)
+                if isinstance(words[at], _Quoted) and name[:1] != "@":
+                    word = shlex.quote(words[at].replace(f"\0{name}\0", text))
+                else:  # the shell splits the text, not what stands around it
+                    parts = words[at].split(f"\0{name}\0")
+                    word = text.join(part and shlex.quote(part) for part in parts)
                 tail = _Command(words[at + 1 :], command.stdin, command.source)
                 starts += self.script(f"{shlex.join(words[:at])} {word}", tail)
             if texts:
@@ -291,16 +293,16 @@ class _Reader:
     def command(self, command: "_Command") -> list[Start]:
         """The starts that one command makes, whatever runs it."""
         words = [] if command.array else command.words
-        held: list[int] = []  # where a variable may hold the program
+        held: list[int] = []  # where a variable may hold the program or go on with it
         runner, own = "", 0  # how many of its own arguments are still to come
         value = False  # whether a word belongs to the option before it
         for at, word in enumerate(words):
-            if (value or own > 0) and _MARK.search(word):
-                held.append(at)  # its text may go on with the program
+            program = _program(word)
+            if own >= 0 and "\0" in program:
+                held.append(at)
             if value or word.startswith("-"):
                 value = not value and _takes_next(runner, word)
                 continue
-            program = _program(word)
             if runner and re.search(r"\s", word) and (program or runner in _SCRIPT_RUNNERS):
                 if starts := self.script(word):
                     return starts
@@ -325,7 +327,6 @@ class _Reader:
                 first = next(_arguments(words, at + 1, {}), None)
                 if first is not None and words[first] in _FIRST_WORDS and self.may_be_ao(program):
                     return self.ao(command, at)
-                held.append(at)
                 # Reading it again with a known text also settles the words after it.
                 runner, own = "", -1 if self.given.get(program[1:-1]) else 0
             elif not runner and f"alias {word}" in self.given:
@@ -395,10 +396,10 @@ def _program(word: str) -> str:
 
 
 def _takes_next(runner: str, option: str) -> bool:
-    """Whether an option of a runner has its value in the next word."""
+    """Whether an option of a runner has its value in the next word. Long names can be cut."""
     letters, names, _ = _RUNNERS.get(runner, ("", "", 0))
-    if option.startswith("--"):
-        return option[2:] in names.split()
+    if option.startswith("--") and option != "--":
+        return any(name.startswith(option[2:]) for name in names.split())
     return bool(letters and re.fullmatch(f"-[^{letters}]*[{letters}]", option))
 
 
@@ -590,14 +591,16 @@ class _Shell:
                     command, cases = _Command([]), cases + 1
                 elif cases and words == ["esac"]:
                     command, cases = _Command([]), cases - 1
-                elif words[0] == "function" and words[-1] == "{":
+                elif word == "function" and _KEYWORDS.issuperset(words[:-1]):
+                    words[:-1] = []
+                elif words[0] == "function" and word == "{":
                     self.found.append(command)
                     command = _Command([])
                 continue
             self.at += 1
-            if char == "(" and self.char == ")":
-                command.words[-2:] = ["function", *command.words[-1:]]
             words = command.words
+            if char == "(" and self.char == ")" and _KEYWORDS.issuperset(words[:-1]):
+                words[:-1] = ["function"]
             # The "in" of a "case" can stand on a later line, and so can the words of an array.
             case = words[-2:-1] == ["case"] and _KEYWORDS.issuperset(words[-3:-2])
             if char == "\n" and (array or case):
@@ -621,13 +624,15 @@ class _Shell:
 
     def redirect(self, command: _Command, redirection: re.Match[str]) -> None:
         self.take(_GAP)
-        start, operator = self.at, redirection[1]
+        start, (end, operator) = self.at, redirection.groups()
         target = self.span(_WORD_END)
+        end = end or ("0" if operator[0] == "<" else "1")
         if operator in ("<<", "<<-"):
-            self.heredocs.append((command, self.text[start : self.at], operator == "<<-"))
-        elif operator in ("<", "<<<"):
+            reader = command if end == "0" else _Command([])
+            self.heredocs.append((reader, self.text[start : self.at], operator == "<<-"))
+        elif end == "0":
             command.stdin = target if operator == "<<<" else _HIDDEN
-        elif re.match("[1&]?>", redirection[0]) and (operator, target) != (">&", "1"):
+        elif end in "&1" and (operator, target) != (">&", "1"):
             command.redirected = True
 
     def substitution(self) -> list[_Command]:

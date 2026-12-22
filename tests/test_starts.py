@@ -257,6 +257,8 @@ class PositionTests(Table):
             "flock -n /tmp/git ao spawn --name x",
             "sudo -u git ao spawn --name x",
             "sudo --shell ao spawn --name x",
+            "sudo --us git ao spawn --name x",
+            "flock --wait 5 /tmp/git ao spawn --name x",
             "env -iC /srv/git ao spawn --name x",
             "env --chdir=/srv/git ao spawn --name x",
             "timeout --foreground 60 ao spawn --name x",
@@ -509,6 +511,8 @@ class VariableTests(Table):
             ("start='ao spawn'; T='timeout 60'; $T $start --name x", unclear),
             ("rest='60 ao spawn'; timeout $rest --name x", unclear),
             ("rest='me ao spawn'; sudo -u $rest --name x", unclear),
+            ("rest='me ao spawn'; sudo -u$rest --name x", unclear),
+            ("EXE=.exe; ao$EXE spawn --name x", unclear),
             ("start='ao spawn'; T=; $T $start --name x", unclear),
             ("start='ao spawn'; T=$(limit); $T $start --name x", unclear),
             ("start='ao spawn'; $T $start --name x", unclear),
@@ -558,6 +562,8 @@ class VariableTests(Table):
             ('set -- spawn --name x; ao "$@"', unclear),
             ('set -- ao spawn; "$@" --model m', unclear),
             ('set -- ao spawn; $T "$@" --model m', unclear),
+            ("if a; then function run { eval \"$1\"; }; run 'ao spawn'; fi", unclear),
+            ("if a; then { run() { eval \"$1\"; }; run 'ao spawn'; }; fi", unclear),
         )
 
     def test_every_kind_of_start_that_a_variable_gives(self):
@@ -858,6 +864,7 @@ class ScriptTests(Table):
             ('ao spawn --name "$(echo x 12>/dev/null)"', named("x")),
             ('ao spawn --name "$(echo x >&1)"', named("x")),
             ('ao spawn --name "$(echo x >&2)"', Start("worker", unreadable=("name",))),
+            ('ao spawn --name "$(echo x 1<>log)"', Start("worker", unreadable=("name",))),
             ('ao spawn --name "$(echo x > log)"', Start("worker", unreadable=("name",))),
             ('ao spawn --name "$( (echo a); echo x)"', Start("worker", unreadable=("name",))),
             ('bash -c "ao spawn --model $M"', Start("worker", unreadable=("model",))),
@@ -871,6 +878,8 @@ class ScriptTests(Table):
             "bash run.sh 'ao spawn'",
             "bash run.sh <<< 'ao spawn'",
             "bash -c 'cat' <<< 'ao spawn'",
+            "echo 'ao spawn' | bash <&3",
+            "bash 3<<'EOF'\nao spawn\nEOF",
             "echo 'ao spawn' | tee log | wc -l",
             "echo 'ao spawn' > start.sh | bash",
             "echo 'ao spawn' | grep -c spawn && bash",
