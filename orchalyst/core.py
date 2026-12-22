@@ -536,10 +536,16 @@ def wording(s, role):
     return {"claude-code": "Claude Code", "codex": "Codex"}[role.agent], f"{model} at {effort}"
 
 
-def policy(mode, pid, s: Settings) -> str:
+def written_by(rules):
+    """The version of orchalyst that wrote a managed block, which can be another host's."""
+    match = re.search(r"^orchalyst ([0-9.]+) / ", rule_parts(rules)[1], re.M)
+    return match[1] if match else POLICY_VERSION
+
+
+def policy(mode, pid, s: Settings, version=POLICY_VERSION) -> str:
     if not valid_project(pid):
         raise Issue("Project id needs manual quoting")
-    intro = f"{START}\norchalyst {POLICY_VERSION} / {mode}\n"
+    intro = f"{START}\norchalyst {version} / {mode}\n"
     if mode == "relay":
         return (
             intro
@@ -610,11 +616,11 @@ def review_policy(coordinator):
     )
 
 
-def worker_policy():
+def worker_policy(version=POLICY_VERSION):
     return (
         START
         + "\norchalyst "
-        + POLICY_VERSION
+        + version
         + " / private reviews\n"
         + review_policy(False)
         + END
@@ -667,15 +673,20 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
         issues.append("Previous policy detected. Install orchalyst here and preview setup.")
     elif START not in old:
         issues.append("Unmanaged. Run setup for this project.")
-    elif old != merged(old, policy(mode, pid, s)):
-        differences.append("Managed rules differ. Review setup.")
+    elif old != merged(old, policy(mode, pid, s, written_by(old) if h.external else POLICY_VERSION)):
+        # The other host's settings can explain this, except in a relay, whose rules name none.
+        (issues if mode == "relay" else differences).append("Managed rules differ. Review setup.")
+        if h.external and mode != "relay" and review_policy(True) not in rule_parts(old)[1]:
+            issues.append("Private orchestrator review instructions missing or changed.")
     if c.get("autoReview") or c.get("workersRequestReview"):
         issues.append("Built-in review publishing path enabled. Review project settings.")
     worker_rules = c.get("agentRules", "")
     if LEGACY_START in worker_rules:
         rule_parts(worker_rules)
         issues.append("Previous worker policy detected. Preview setup to update both roles.")
-    elif merged(worker_rules, worker_policy()) != worker_rules:
+    elif worker_rules != merged(
+        worker_rules, worker_policy(written_by(worker_rules) if h.external else POLICY_VERSION)
+    ):
         issues.append("Private worker review instructions missing or changed.")
     for chat in sessions:
         if (
