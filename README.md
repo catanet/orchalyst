@@ -211,7 +211,7 @@ Outside a relay project, the coordinator instructions ask it to split substantia
 
 The managed instructions ask a coordinator to keep to your [settings](#settings). The plugin holds it to them, in the Claude Code sessions that Orchestrator starts:
 
-- **Starts are checked.** A session that a chat starts, switches or forks has to fit its project's settings in agent, model, effort and approval mode. Otherwise the command is refused, with the values to use instead. A stricter approval mode is fine, a looser one is not.
+- **Starts are checked.** A session that a chat starts, switches or forks has to fit its project's settings in agent, model, effort and approval mode. Otherwise the command is refused, with the values to use instead. A stricter approval mode is fine, a looser one is not. A start on another agent than the saved default has to name its model and effort too.
 - **Coordinators know the settings.** A coordinator is told them when a chat begins, after they change and after its conversation is compacted. It also hears about each running worker that does not fit them, such as one started in the app.
 - **You decide.** The coordinator asks you, once, when the project was never set up, when its settings changed or a newer model came out, and when its own chat runs other values:
 
@@ -223,7 +223,7 @@ Reviewer: Claude Code, Opus X.Y, Max.
 A newer Opus is out. Yes moves new workers, reviews and this chat to it.
 ```
 
-Pick an answer or type your own. You can also say "only Astra here" at any time. The coordinator previews the change, applies exactly that and, if needed, switches its own chat from the next turn.
+Pick an answer or type your own. You can also say "only Astra here" at any time. The coordinator previews the change, applies exactly that and, if needed, switches its own chat from the next turn. In a relay project, it passes the question on to its parent.
 
 The settings in force are those the last setup applied. A changed setting or a newer model counts only once you agree, and work goes on until then. A project that was never set up with orchalyst 1.1 is asked about, never refused.
 
@@ -254,8 +254,9 @@ It keeps a cooperative coordinator on your settings. It is not a sandbox, and it
 - **Claude Code's own subagents,** which run inside a chat, and chats in Codex or another agent.
 - **The right tier.** When workers are picked by task, it can tell that a model fits no tier, not that the task got the wrong one.
 - **Hidden starts,** made by a script file or another program, over SSH, or with the whole command in a variable or an alias. Like a worker started in the app or by an automation, one is reported on the next turn of its project's coordinator.
-- **Other hosts.** A start with `--host` is not checked, since each host has its own settings.
-- **The approval mode of a running session,** which Orchestrator does not report.
+- **Other hosts.** A start with `--host` is not checked, even if it names this host, since each host has its own settings.
+- **The approval mode of a running session,** which Orchestrator does not report, so a fork is not checked for it.
+- **A check that hangs.** Claude Code runs a command whose check has not answered within 60 seconds.
 - **Windows.** The hooks are built for Linux and WSL, and untested on Windows.
 
 ## Private reviews
