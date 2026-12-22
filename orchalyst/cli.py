@@ -1,15 +1,20 @@
 """Check Orchestrator policy. Run without arguments for the interactive menu.
-Setup and restore preview changes unless you specify --apply."""
+Config saves a settings change at once, without touching a project. Setup and restore preview
+changes unless you specify --apply."""
 
 import argparse
 import io
 import os
 import sys
+from dataclasses import replace
 from typing import NoReturn
 
-from . import __version__
+from . import __version__, core, settings
 from .core import FAMILIES, Issue, check, emit, inventory, setup, valid_project
+from .options import add_settings_options, read_change, write_change
 from .text import clean, print_line
+
+FAILURES = (Issue, OSError, ValueError, TypeError, KeyError, AttributeError)
 
 
 class UsageError(Exception):
@@ -56,7 +61,7 @@ def main():
             parser.print_usage(sys.stderr)
             print_line(f"{parser.prog}: error:", message, file=sys.stderr)
         return 2
-    except (Issue, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+    except FAILURES as exc:
         message = str(exc) if isinstance(exc, Issue) else "Operation not verified."
         if "--json" in args:
             emit({"error": "runtime_error", "message": message})
@@ -96,8 +101,21 @@ def run(args_in):
         metavar="LABEL=ALIAS",
         help="Open a read-only SSH connection to a configured alias. Repeat for more hosts.",
     )
-    for command in (ck, inv):
+    config = sub.add_parser(
+        "config",
+        help="Show or change what each role runs. A change is saved at once.",
+        description="Show what each role runs, or save a change at once. A project changes only "
+        "when you run setup, so config then names the ones that do not match yet or keep another "
+        "value.",
+    )
+    config.add_argument(
+        "--project", action="append", metavar="ID",
+        help="Settings of this project only. Without it, your defaults for all projects.",
+    )
+    add_settings_options(config)
+    for command in (ck, inv, config):
         command.add_argument("--json", action="store_true", help="Print results or errors as JSON.")
+    for command in (ck, inv):
         command.add_argument(
             "--reviews",
             action="store_true",
@@ -114,8 +132,16 @@ def run(args_in):
             help="Also align the current idle Chat coordinator. Never force.",
         )
         s.add_argument(
-            "--apply", action="store_true", help="Save the previewed changes and verify."
+            "--apply", action="store_true",
+            help="Save what the same command previews without it, and verify.",
         )
+        if name == "setup":
+            s.description = (
+                "Set up one local project. Dry run by default. Settings options become this "
+                "project's own settings. A preview saves none of them, so give them again with "
+                "--apply."
+            )
+            add_settings_options(s)
     clear = sub.add_parser(
         "clear-pending",
         help="Archive a stale switch record for the current chat. Dry run by default.",
@@ -136,8 +162,15 @@ def run(args_in):
             if not label.strip() or (sep and not alias.strip()):
                 inv.error("--ssh requires a nonempty label and alias")
         return inventory(args)
-    if not args.project or not valid_project(args.project):
+    if args.action == "config" and args.project:
+        if len(args.project) > 1:
+            config.error("--project is given twice")
+        args.project = args.project[0]
+    everywhere = args.action == "config" and args.project is None
+    if not everywhere and not (args.project and valid_project(args.project)):
         command.error("Provide a valid project ID.")
+    if args.action == "config":
+        return run_config(args, read_change(config, args))
     if args.action == "check":
         if bool(args.worker) != bool(args.tier) or bool(args.requested_model) != (
             args.tier == "specialist"
@@ -146,4 +179,178 @@ def run(args_in):
                 "Supply both --worker and --tier. Only specialist requires --requested-model."
             )
         return check(args)
-    return setup(args)
+    if args.action != "setup":
+        return setup(args)
+    args.change = read_change(command, args)
+    status = setup(args)
+    if args.change and args.changed and not args.apply:
+        chat = " --align-idle" if args.align_idle else ""
+        print_line(
+            f"  To apply exactly this: orchalyst setup {args.project}{chat}",
+            write_change(args.change), "--apply",
+        )
+    return status
+
+
+def run_config(args, change: settings.Edit | None) -> int:
+    """Show the settings, or save a change to them at once. No project is written."""
+    pid = args.project
+    previous = settings.load(core.ROOT)
+    config = previous if change is None else settings.edit(previous, pid, change)
+    old, new = (settings.as_dict(settings.resolve(c, pid)) for c in (previous, config))
+    if config != previous:
+        settings.save(core.ROOT, config, previous)
+    if args.json:
+        emit({**new, "project": pid})
+        return 0
+    print_line("orchalyst settings for", f"project {pid}" if pid else "all projects")
+    if change is None:
+        show_settings(new)
+        if config["projects"] and not pid:
+            print_line("  projects with their own settings:", ", ".join(sorted(config["projects"])))
+        return 0
+    lines = settings.changed_values(old, new)
+    for line in lines:
+        print_line("  " + line)
+    if config == previous:
+        print_line("  no settings changes")
+    else:
+        print_line("  saved" if lines else "  saved, with the same values")
+    if not pid:
+        name_own_settings(config, in_full(change, old, new))
+    approvals = [
+        role
+        for role in ("worker", "orchestrator", "reviewer")
+        if old[role]["approval"] != new[role]["approval"]
+        or "approval" in change.roles.get(role, {})
+    ]
+    name_projects(config, pid, approvals)
+    return 0
+
+
+def show_settings(plain):
+    rows = settings.overview(plain)
+    width = max(len(value) for _, value, _ in rows)
+    for label, value, origin in rows:
+        print_line(f"  {label:12}  {value:{width}}  {origin}".rstrip())
+
+
+def own_values(config, project):
+    """The values a project sets itself, each under its name."""
+    layer = config["projects"].get(project, {})
+    values = {
+        f"{role} {key}": layer[role][key]
+        for role in settings.ALL_ROLES
+        for key in settings.FIELDS
+        if key in layer.get(role, {})
+    }
+    if "mode" in layer:
+        plain = settings.as_dict(settings.resolve(config, project))
+        values["workers"] = settings.overview(plain)[-1][1]
+    return values
+
+
+def in_full(change, old, new):
+    """The change with the agent and model that came along with it in the defaults."""
+    roles = {role: dict(fields) for role, fields in change.roles.items()}
+    before, after = ([plain["worker"][key] for key in ("agent", "model")] for plain in (old, new))
+    # Without --only or --prefer, the worker they chose is gone too. A reset drops any by itself.
+    if change.by_task and before != after and not {"all", "worker"} & set(change.reset):
+        roles.setdefault("worker", {}).setdefault("agent", after[0])
+    for role, fields in roles.items():
+        if "agent" in fields:
+            fields["model"] = new[role]["model"]
+    return replace(change, roles=roles)
+
+
+def name_own_settings(config, change):
+    """Name each project that a change to the defaults does not reach, as it has its own values."""
+    for project in sorted(config["projects"]):
+        own = own_values(config, project)
+        after = own_values(settings.edit(config, project, change), project)
+        kept = [f"{name} {value}" for name, value in own.items() if after.get(name) != value]
+        if kept:
+            print_line(f"  {project} keeps its own settings:", "; ".join(kept))
+            print_command("To do the same there", project, change)
+
+
+def print_command(label, project, change):
+    """Print the command for one project. An ID that needs quoting gets none."""
+    if valid_project(project):
+        print_line(f"    {label}: orchalyst config --project {project}", write_change(change))
+
+
+def name_projects(config, pid, approvals):
+    """Name the enrolled projects that do not follow the settings yet, or cannot be checked.
+
+    `approvals` holds the roles whose approval was just set. The save stands either way.
+    """
+    try:
+        h = core.Host()
+        listed = [row["id"] for row in h.get("project", "ls", "--json")["projects"] or []]
+        models, notes = h.catalog()
+    except FAILURES as exc:
+        print_line("  projects not checked:", reason(exc))
+        return
+    why = not_offered(models, notes, settings.resolve(config, pid))
+    unchecked = {why: []} if why else {}
+    for project in [pid] if pid else listed:
+        try:
+            if project not in listed:
+                raise Issue("not registered on this host")
+            p = h.project(project)
+            if pid or core.rule_parts(p["config"].get("orchestratorRules", ""))[1]:
+                compare_project(p, settings.resolve(config, project), models, notes, approvals)
+        except FAILURES as exc:
+            unchecked.setdefault(reason(exc), []).append(project)
+    for why, projects in unchecked.items():
+        names = ", ".join(map(str, projects))
+        print_line(f"  {names} not checked:" if projects else "  note:", why)
+
+
+def compare_project(p, s, models, notes, approvals):
+    """Say where a project does not get an approval just set, and whether setup would change it."""
+    pid = p["id"]
+    several = len(p["config"].get("reviewers") or []) > 1
+    if several and "reviewer" in approvals:
+        approvals = [role for role in approvals if role != "reviewer"]
+        print_line(f"  {pid} has more than one reviewer, and setup leaves that list alone")
+    # A worker without an approval of its own follows its orchestrator, which setup may change.
+    goals = {role: getattr(s, role) for role in settings.ALL_ROLES}
+    on_bypass = [
+        role
+        for role in approvals
+        if goals[role].approval == "keep"
+        and core.approval(p["config"], role) == core.BYPASS
+        and core.approval_in_effect(p["config"], role, goals)[0] == core.BYPASS
+    ]
+    if on_bypass:
+        print_line(
+            f"  {pid} stays on bypass-permissions for the {' and '.join(on_bypass)}, "
+            "since keep leaves it alone"
+        )
+        default = settings.Edit(roles={role: {"approval": "default"} for role in on_bypass})
+        print_command("To change it", pid, default)
+    why = not_offered(models, notes, s, core.ROLES if several else settings.ALL_ROLES)
+    if why:
+        raise Issue(why)
+    mode, _ = core.source_rules(p)
+    if core.proposed(p, models, mode, s) != p["config"]:
+        print_line(f"  {pid} does not match yet. Run: orchalyst setup {pid}")
+
+
+def not_offered(models, notes, s, roles=settings.ALL_ROLES):
+    """Which of these roles this host cannot run, and why. Empty if it can run them all."""
+    offered = core.targets(models, s)
+    reasons = []
+    for role in roles:
+        if role not in offered:
+            # A catalog that could not be read says nothing about what its agent offers.
+            agent = getattr(s, role).agent
+            failed = [note for note in notes if note.startswith(agent + ": ")]
+            reasons += failed or [core.unavailable(s, role)]
+    return "; ".join(dict.fromkeys(reasons))
+
+
+def reason(exc):
+    return str(exc) if isinstance(exc, Issue) else type(exc).__name__

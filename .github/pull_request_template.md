@@ -8,7 +8,7 @@ Replace each comment with your answer, and link the issue it fixes (Fixes #123).
 ## Boundaries
 
 <!--
-Name each one the change touches: settings writes (setup or restore), the managed
+Name each one the change touches: settings writes (setup, restore or config), the managed
 instruction text, review triggers, chat alignment, a host adapter (local, WSL or SSH),
 backups, the installer or release assets, or the vendored libraries.
 Write "None" when it touches none. Reviewers read these changes line by line.
@@ -27,7 +27,7 @@ Write "None" when it touches none. Reviewers read these changes line by line.
 - [ ] `python3 -m unittest discover -s tests -t .` passes on Python 3.10 and on a current Python, with the release-gate prerequisites DEV.md lists.
 - [ ] `npx --yes pyright@1.1.414` reports 0 errors.
 - [ ] New behavior has tests, and a fix has a test that failed before it.
-- [ ] Read-only commands and previews leave settings and chats unchanged. Setup and restore require `--apply` in the CLI or confirmation in the app. A pending-record archive leaves settings and chats unchanged.
+- [ ] Read-only commands and previews leave settings and chats unchanged. Setup and restore require `--apply` in the CLI or confirmation in the app. `config` changes no project. A pending-record archive leaves settings and chats unchanged.
 - [ ] The commands and the policy engine import only the standard library; vendored updates include wheel digests and licenses.
 - [ ] Installer or release changes were tested in a throwaway home.
 - [ ] No file holds a private path, setting, backup, credential, hostname or session content.

@@ -23,7 +23,7 @@ HOLDER = """
 import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-from orchalyst import core
+from orchalyst import core, files
 core.ROOT = Path(sys.argv[2])
 if sys.argv[4] == "note":
     with core.apply_lock(sys.argv[3]):
@@ -32,7 +32,7 @@ if sys.argv[4] == "note":
 else:
     # Hold the lock the way an apply does between acquiring it and writing its note.
     fd = os.open(core.lock_path(sys.argv[3]), os.O_RDWR)
-    core.take_lock(fd)
+    files.take_lock(fd)
     print("locked", flush=True)
     sys.stdin.read()
 """

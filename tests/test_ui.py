@@ -11,7 +11,7 @@ from threading import Event, current_thread
 from unittest.mock import patch
 
 import tests  # noqa: F401 - installs the suite guard before application imports
-from orchalyst import core
+from orchalyst import __version__, core
 from orchalyst.app import launcher, screens
 
 launcher.load_vendor()
@@ -70,6 +70,10 @@ class CaptureTests(unittest.TestCase):
                 referenced = set(re.findall(r"url\(#([^)]+)\)", svg))
                 self.assertIn("orch-line-0", referenced)
                 self.assertEqual(referenced - set(re.findall(r'\bid="([^"]+)"', svg)), set())
+
+    def test_the_committed_home_screen_shows_the_current_version(self):
+        committed = (capture_app.ROOT / ".github/assets/terminal.svg").read_text(encoding="utf-8")
+        self.assertIn(f"v{__version__}", committed)
 
 
 class ReadTests(unittest.IsolatedAsyncioTestCase):
@@ -158,6 +162,12 @@ class KeyTests(unittest.TestCase):
                 def start_check():
                     app.create_background_task(check())
 
+                def unhandled(loop, context):
+                    # By default the application prints the error and waits for Enter.
+                    failures.append(context.get("exception") or RuntimeError(context["message"]))
+                    app.exit()
+
+                app._handle_exception = unhandled
                 app.pre_run_callables.append(start_check)
                 return app
 
@@ -366,6 +376,27 @@ class KeyTests(unittest.TestCase):
                 release_write.set()
 
         with patch.object(core, "setup", side_effect=setup):
+            self.drive(scenario, open_page)
+
+    def test_a_refused_preview_opens_the_error_page(self):
+        def open_page(item):
+            if item.action == "projects":
+                page = screens.Page("Projects")
+                page.item("Preview p", "", "preview", ("p", None))
+                return page
+            return screens.open_page(item)
+
+        async def scenario(press, expect, _resize):
+            await expect("› Projects")
+            press(Keys.ControlM)
+            await expect("› Preview p")
+            press(Keys.ControlM)
+            await expect("Unable to complete")
+            await expect("Synthetic refusal.")
+            press(Keys.ControlM)
+            await expect("› Preview p")
+
+        with patch.object(core, "setup", side_effect=core.Issue("Synthetic refusal.")):
             self.drive(scenario, open_page)
 
     def test_toggle_keeps_cursor(self):

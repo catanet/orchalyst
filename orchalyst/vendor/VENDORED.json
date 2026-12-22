@@ -22,17 +22,5 @@
     "module": "pygments",
     "version": "2.21.0",
     "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9"
-  },
-  {
-    "name": "markdown-it-py",
-    "module": "markdown_it",
-    "version": "3.0.0",
-    "sha256": "355216845c60bd96232cd8d8c40e8f9765cc86f46880e43a8fd22dc1a1a8cab1"
-  },
-  {
-    "name": "mdurl",
-    "module": "mdurl",
-    "version": "0.1.2",
-    "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8"
   }
 ]

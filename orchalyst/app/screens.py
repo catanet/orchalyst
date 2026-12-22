@@ -14,7 +14,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from .. import core
+from .. import core, settings
 
 
 DATA_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
@@ -26,21 +26,31 @@ RULE_LABELS = {
     "orchestratorRules updated": "Orchestrator instructions: managed block updated",
     "agentRules updated": "Worker instructions: managed block updated",
 }
+# How the engine's explanation of a change to bypass-permissions starts.
+BYPASS_NOTE = "note: Bypass permissions "
 # Engine result lines after an apply, shown in its own words. Exit 1 can mean the
 # settings were saved with the chat left alone, or withheld until a pending switch lands.
 RESULT_LABELS = {"verified complete project config": "Project settings saved and verified."}
-RESULT_PREFIXES = ("settings ", "Project settings ", "Chat switch pending", "no settings changes")
+RESULT_PREFIXES = (
+    "settings ",
+    "Project settings ",
+    "Chat switch pending",
+    "no settings changes",
+    "no changes to the project",
+)
 # Engine outcomes after which the project settings were not written.
 NOT_SAVED = ("settings unchanged", "settings not saved", "Project settings not saved")
 # A dismissed preview may still be running. Serialize stdout captures.
 SETUP_OUTPUT = Lock()
 
 
-class ApplyFailure(Exception):
-    def __init__(self, cause: Exception, backup_path: str):
+class SetupFailure(Exception):
+    """A setup or restore that stopped, with the lines the engine printed before that."""
+
+    def __init__(self, cause: Exception, output: str):
         super().__init__(str(cause))
         self.cause = cause
-        self.backup_path = backup_path
+        self.printed = [line.strip() for line in output.splitlines()]
 
 
 @dataclass
@@ -171,6 +181,11 @@ def detail(label, p, reviews):
         page.line("PROJECT DEFAULTS   /   " + p["profile"].upper(), "accent")
         for role, fields in p["defaults"].items():
             page.line(f"{role.title():14} {core.describe(fields)}")
+        page.line("ORCHALYST SETTINGS", "accent")
+        if label in ("local", "windows"):
+            settings_lines(page, p["settings"])
+        else:
+            page.line("This host keeps its own settings. Run orchalyst there to see them.", "muted")
         page.line("ACTIVE COORDINATORS", "accent")
         for chat in p["sessions"]:
             page.line(f"{chat['id']}  {chat['status']}  {core.describe(chat['selection'])}")
@@ -185,25 +200,42 @@ def detail(label, p, reviews):
     return page
 
 
+def settings_lines(page, plain):
+    """Show each role's settings, and under a role what the owner changed and where."""
+    for label, values, origin in settings.overview(plain):
+        page.line(f"{label.title():14} {values}")
+        if origin:
+            page.line(f"{'':14} {origin}", "muted")
+
+
 def model_page():
     page = Page("Model routing")
-    models, notes = core.Host().catalog()
-    host_warnings(page, notes)
-    page.line("LOCAL BASELINE", "accent")
-    base = core.baseline(models)
-    for role in core.ROLES:
-        page.line(
-            role.title() + "   " + (core.describe(base[role]) if role in base else "Unavailable")
-        )
-    for tier in core.FAMILIES:
-        page.line(tier.upper(), "accent")
-        options = core.routes(models, tier)
-        for agent, mid, levels in options:
+    s = settings.resolve(settings.load(core.ROOT))
+    models, missing = core.Host().catalog()
+    warnings, unused = core.gaps(models, missing, core.usable(s, "adaptive"))
+    host_warnings(page, warnings)
+    page.line("SETTINGS FOR ALL PROJECTS", "accent")
+    plain = settings.as_dict(s)
+    current = core.targets(models, s)
+    for role, target in current.items():
+        plain[role]["model"] = target.model
+    settings_lines(page, plain)
+    for role in settings.ALL_ROLES:
+        if role not in current:
+            page.line(core.unavailable(s, role) + ".", "warn")
+    choices = {tier: core.routes(models, tier, s) for tier in core.FAMILIES}
+    if s.mode == "only":
+        choices = {"every task": choices["complex"]}
+    for label, options in choices.items():
+        page.line(label.upper(), "accent")
+        for _, mid, levels in options:
             page.line(f"{mid}   {' / '.join(levels)}")
         if not options:
             page.line("No verified model available. Ask before delegating.", "warn")
+    for note in unused:
+        page.line(note, "muted")
     page.line(
-        "Project-specific restrictions still apply. Specialists require an explicit request.",
+        "A project's own settings and restrictions come first. Specialists require an explicit request.",
         "muted",
     )
     return page
@@ -214,7 +246,9 @@ def error_remedy(message):
         return "Install Orchestrator or add the directory containing ao to PATH."
     if ": not running (exit " in message:
         return "Start Orchestrator on this host, then retry."
-    if message in ("Backup file is unreadable or incomplete", "Choose a backup from this host."):
+    if message.startswith(
+        ("Backup file is unreadable or incomplete", "Choose a backup from this host.")
+    ):
         return "Choose a readable backup from Restore a backup on this host."
     return ""
 
@@ -229,9 +263,9 @@ def host_warnings(page, messages, *, prefix=""):
 
 def error_page(exc, item):
     page = Page("Unable to complete")
-    backup_path = ""
-    if isinstance(exc, ApplyFailure):
-        backup_path = exc.backup_path
+    printed = []
+    if isinstance(exc, SetupFailure):
+        printed = exc.printed
         exc = exc.cause
     message = (
         str(exc)
@@ -245,9 +279,13 @@ def error_page(exc, item):
     remedy = error_remedy(message)
     if remedy:
         page.line(remedy, "muted")
+    for line in printed:
+        if line.startswith("note: ") and not planned_setting(line):
+            page.line(line.removeprefix("note: "), "warn")
     if item.action == "apply":
-        if backup_path:
-            page.line("Backup written: " + backup_path, "warn")
+        backup = next((line for line in printed if line.startswith("backup ")), "")
+        if backup:
+            page.line("Backup written: " + backup.removeprefix("backup "), "warn")
         else:
             page.line(
                 "If a backup was written, find it under Restore a backup or in ~/.orchalyst/backups.",
@@ -262,25 +300,36 @@ def setup_output(args, buf, *, on_start=None):
     with SETUP_OUTPUT:
         if on_start is not None:
             on_start()
-        with contextlib.redirect_stdout(buf):
-            return core.setup(args)
+        try:
+            with contextlib.redirect_stdout(buf):
+                return core.setup(args)
+        except (core.Issue, *DATA_ERRORS) as exc:
+            raise SetupFailure(exc, buf.getvalue()) from exc
 
 
-def change_line(line):
+def change_line(line: str) -> tuple[str, str]:
     key, _, value = line.partition(" = ")
     if key in REVIEW_LABELS and value in ("True", "False"):
         if value == "True":
             return f"WARNING: {REVIEW_LABELS[key]}: on", "warn"
         return f"{REVIEW_LABELS[key]}: off", ""
+    before, _, after = line.partition(" approval ")[2].partition(" -> ")
+    # Where a mode comes from can follow it, as in "auto (project-wide)".
+    if after.partition(" ")[0] == core.BYPASS != before.partition(" ")[0]:
+        return "WARNING: " + line, "warn"
+    if line.startswith(BYPASS_NOTE):
+        return line.removeprefix("note: "), "warn"
     if line.startswith("idle chat "):
         return "Switch " + line, "warn"
     return RULE_LABELS.get(line, line), ""
 
 
 def planned_setting(line: str) -> bool:
-    """Match the engine's planned settings rows: role defaults and managed keys."""
+    """Match the engine's planned rows: role settings, managed keys, the record, the Bypass note."""
+    if line.startswith((BYPASS_NOTE, "applied record ")):
+        return True
     head, _, rest = line.partition(" ")
-    if head in core.ROLES:
+    if head in settings.ALL_ROLES:
         return " -> " in rest
     return head in core.MANAGED and (rest == "updated" or rest.startswith("= "))
 
@@ -352,7 +401,11 @@ def preview(pid, backup=None, align=False):
 
 def confirm(args, change_lines):
     page = Page("Confirm  /  " + args.project, reviewed_rows=set(), review_offset=0)
-    page.line("Save these changes on this host? A private backup will be created.", "warn")
+    question = "Save these changes on this host?"
+    # The engine backs up only a project it changes, and its preview says when it changes none.
+    if ("no changes to the project", "") not in change_lines:
+        question += " A private backup will be created."
+    page.line(question, "warn")
     page.lines.extend(change_lines)
     page.item("Cancel", "Return to preview", "back")
     page.item("Apply " + args.action, "Write local settings", "apply", args)
@@ -361,21 +414,8 @@ def confirm(args, change_lines):
 
 def apply(args, *, on_start=None):
     buf = io.StringIO()
-    try:
-        operation = argparse.Namespace(**{**vars(args), "apply": True})
-        result = setup_output(operation, buf, on_start=on_start)
-    except (core.Issue, *DATA_ERRORS) as exc:
-        backup_path = next(
-            (
-                line.removeprefix("  backup ")
-                for line in buf.getvalue().splitlines()
-                if line.startswith("  backup ")
-            ),
-            "",
-        )
-        if backup_path:
-            raise ApplyFailure(exc, backup_path) from exc
-        raise
+    operation = argparse.Namespace(**{**vars(args), "apply": True})
+    result = setup_output(operation, buf, on_start=on_start)
     status = "Saved" if result == 0 else "Incomplete"
     page = Page(status + "  /  " + args.project)
     lines = [line.strip() for line in buf.getvalue().splitlines() if line.strip()]
@@ -414,6 +454,10 @@ def help_page():
         (
             "orchalyst check PROJECT --reviews",
             "Inspect one project and its latest native PR runs.",
+        ),
+        (
+            "orchalyst config",
+            "Show or change what each role runs. Add --project ID for one project.",
         ),
         ("orchalyst setup PROJECT", "Preview enrollment. Add --apply to write."),
         ("orchalyst restore PROJECT BACKUP", "Preview a rollback. Use a backup from this host."),
