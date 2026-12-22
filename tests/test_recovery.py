@@ -890,12 +890,25 @@ class AppliedRecordTests(Case):
             "project": "p",
             "rootHash": core.digest(self.original["path"]),
             "policy": "1.1",
+            "profile": "adaptive",
             "settings": settings.as_dict(settings.resolve(settings.load(core.ROOT), "p")),
             "targets": targets,
             "choices": {
                 tier: [["claude-code", "claude-opus-5-5", ["max"]]] for tier in core.FAMILIES
             },
         })
+
+    def test_the_record_names_the_profile_of_the_saved_instructions(self):
+        for profile, rules in (
+            ("adaptive", "Keep this."),
+            ("inherit", "A spawn names no agent."),
+            ("relay", "You are a relay, not a coordinator."),
+        ):
+            with self.subTest(profile):
+                self.h.p["config"]["orchestratorRules"] = rules
+                self.assertEqual(core.setup(self.args), 0)
+                self.assertEqual(self.record()["profile"], profile)
+                self.assertIn(f"orchalyst 1.1 / {profile}\n", self.h.p["config"]["orchestratorRules"])
 
     def test_an_apply_without_changes_repairs_the_record_only_when_needed(self):
         self.assertEqual(core.setup(self.args), 0)
@@ -904,13 +917,14 @@ class AppliedRecordTests(Case):
         with patch.object(settings, "save_applied") as save:
             self.assertEqual(core.setup(self.args), 0)
         save.assert_not_called()
-        settings.save_applied(core.ROOT, "p", None)
-        self.args.apply = False
-        core.setup(self.args)
-        self.assertIsNone(self.record())
-        self.args.apply = True
-        self.assertEqual(core.setup(self.args), 0)
-        self.assertEqual(self.record(), first)
+        for held in (None, {key: value for key, value in first.items() if key != "profile"}):
+            settings.save_applied(core.ROOT, "p", held)
+            self.args.apply = False
+            core.setup(self.args)
+            self.assertEqual(self.record(), held)
+            self.args.apply = True
+            self.assertEqual(core.setup(self.args), 0)
+            self.assertEqual(self.record(), first)
         # A new Sonnet changes what workers may use, though not the project's own settings.
         models = catalog()
         models["sonnet"] = models["claude-sonnet-5-6"] = {**models["sonnet"], "id": "claude-sonnet-5-6"}

@@ -987,13 +987,14 @@ def changes(old, new):
     return result
 
 
-def applied_record(p, s, models):
+def applied_record(p, s, models, profile):
     """The settings an apply puts in force, with the exact models they stood for at the time."""
     return {
         "version": 1,
         "project": p["id"],
         "rootHash": digest(p.get("path")),
         "policy": POLICY_VERSION,
+        "profile": profile,
         "settings": settings.as_dict(s),
         "targets": {name: asdict(role) for name, role in targets(models, s).items()},
         "choices": {tier: [list(x) for x in routes(models, tier, s)] for tier in FAMILIES},
@@ -1676,7 +1677,7 @@ def run_setup(args):
         for msg in warnings + reasons:
             print_line("  note:", msg)
         new = proposed(p, models, mode, s)
-        applied = applied_record(p, s, models)
+        applied = applied_record(p, s, models, mode)
         if live and args.align_idle:
             goal = selection(targets(models, s)["orchestrator"])
             goal = match_alias(models, s, goal, identity(live)[:2])
