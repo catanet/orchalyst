@@ -64,6 +64,8 @@ class CliCase(unittest.TestCase):
         # The daemon only ever stores and returns a normalized config.
         h.p["config"].update(
             agentConfig={},
+            attribution={},
+            containerReap={},
             trackerIntake={},
             orchestrator={"agentConfig": {}},
             reviewers=[{"harness": "codex", "agentConfig": {}}],
@@ -185,7 +187,7 @@ class CliTests(CliCase):
                     self.assertEqual(data["reviews"][0]["source"], HOSTILE)
 
     def test_setup_and_restore_text(self):
-        self.state["projects"]["p"]["config"]["worker"]["agent"] = HOSTILE
+        self.state["projects"]["p"]["config"]["worker"]["agentConfig"]["model"] = HOSTILE
         self.state["sessions"][0]["id"] = HOSTILE
         self.save()
         out, err = self.invoke(0, "setup", "p", "--align-idle", "--apply")
@@ -328,7 +330,7 @@ class CliTests(CliCase):
 
     def test_a_save_the_daemon_stores_differently_fails_closed(self):
         # A stored config the daemon would normalize on save, such as one from an older build.
-        del self.state["projects"]["p"]["config"]["trackerIntake"]
+        self.state["projects"]["p"]["config"]["trackerIntake"] = {"enabled": False}
         self.save()
         out, err = self.invoke(3, "setup", "p", "--apply")
         self.assertIn("backup", out)
@@ -1526,12 +1528,16 @@ class ConfigTests(CliCase):
     def test_the_command_in_the_bypass_note_works_as_printed(self):
         out, _ = self.invoke(0, "setup", "p")
         self.assertIn("  worker approval auto -> bypass-permissions", out.splitlines())
-        command = re.search(r"orchalyst (config .*)", out)
-        assert command, out
-        out, _ = self.invoke(0, *command[1].split())
+        keep = re.search(r"To leave approvals as they are: orchalyst (config .*)", out)
+        out, _ = self.invoke(0, "setup", "p", "--apply")
+        change = re.search(r"To change it: orchalyst (config .*), then run setup again\.", out)
+        assert keep and change, out
+        self.invoke(0, *change[1].split())
+        out, _ = self.invoke(0, "setup", "p", "--apply")
         self.assertIn("  worker approval bypass-permissions -> default", out.splitlines())
+        self.invoke(0, *keep[1].split())
         out, _ = self.invoke(0, "setup", "p")
-        self.assertNotIn("bypass-permissions", out)
+        self.assertNotIn(" approval ", out)
 
     def test_setup_previews_then_saves_the_same_options(self):
         options = ("--only", "opus", "--worker", "--effort", "high")
