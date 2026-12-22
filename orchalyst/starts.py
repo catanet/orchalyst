@@ -1,5 +1,8 @@
 """Say which sessions a shell command or a tool call would start, switch or fork.
 
+A command can also change what these starts are judged by. Each change is a `Start` of its own, with
+the kind "config" and only a project and a host.
+
 The text is only read, never run or judged. A value that only the shell can fill in, such as
 "$MODEL", is listed in `unreadable` and keeps its readable beginning. The whole "command" is
 unreadable when a variable holds a part of it, or when the text around it cannot be followed.
@@ -18,7 +21,7 @@ from itertools import dropwhile, takewhile
 
 @dataclass(frozen=True)
 class Start:
-    # "worker", "orchestrator", "switch", "fork", "subagent", "automation" or "review"
+    # "worker", "orchestrator", "switch", "fork", "subagent", "automation", "review" or "config"
     kind: str
     project: str = ""  # "" means the current project
     session: str = ""  # for switch, fork and review; "" means this session
@@ -34,8 +37,8 @@ class Start:
 
 _FIELDS = ("project", "session", "agent", "model", "effort", "approval", "name", "host")
 
-# The commands of `ao` that can start something: the kind, then the field of each argument.
-# "restore", "task", "update" and "call" are settled later, from the options given.
+# The commands of `ao` that matter: the kind, then the field of each argument.
+# "restore", "task", "update", "setup" and "call" are settled later, from the options given.
 _COMMANDS = {
     "spawn": ("worker",),
     "orchestrator spawn": ("orchestrator",),
@@ -47,6 +50,7 @@ _COMMANDS = {
     **dict.fromkeys(("automation create", "automations create"), ("automation",)),
     **dict.fromkeys(("automation update", "automations update"), ("update", "automation")),
     **dict.fromkeys(("review trigger", "review execute", "review restart"), ("review", "session")),
+    **dict.fromkeys(("project set-config", "orchestrator set-config"), ("config", "project")),
     "call": ("call", "action"),
 }
 # Their options that take a value, and the field each one fills. The rest are switches.
@@ -68,7 +72,23 @@ _OPTIONS = {
     **dict.fromkeys(("org", "output", "prompt", "timeout", "tracker-provider"), ""),
     **dict.fromkeys(("cron", "dedupe-key", "filter", "hook-secret", "hook-signature-header"), ""),
     **dict.fromkeys(("pr", "rrule", "template-id", "timezone", "use-case"), ""),
+    **dict.fromkeys(("agent-rules", "agent-rules-file", "canonical-repo-url", "config-json"), ""),
+    **dict.fromkeys(("default-branch", "digest", "done-reports", "env", "orchestrator-agent"), ""),
+    **dict.fromkeys(("orchestrator-rules", "orchestrator-rules-file", "paused", "post-create"), ""),
+    **dict.fromkeys(("pre-remove", "reviewer", "reviewer-rules", "reviewer-rules-file"), ""),
+    **dict.fromkeys(("session-prefix", "silent-workers", "symlink", "tracker-assignee"), ""),
+    **dict.fromkeys(("tracker-label", "tracker-repo", "worker-agent"), ""),
 }
+# The same for `orchalyst`. None of its options fills a field.
+_CHANGES = {
+    "setup": ("setup", "project"),
+    "restore": ("setup", "project", "backup"),
+    "allow": ("config", "project"),
+}
+_CHANGE_OPTIONS: dict[str, str] = dict.fromkeys(
+    ("agent", "approval", "effort", "model", "only", "prefer", "reason"), ""
+)
+_PROGRAMS = {"ao": (_COMMANDS, _OPTIONS), "orchalyst": (_CHANGES, _CHANGE_OPTIONS)}
 _SHORT = {"h": "help", "m": "message", "p": "project"}
 _ON = {"1", "t", "T", "true", "True", "TRUE"}  # the values that turn a switch on
 
@@ -93,6 +113,7 @@ _ACTIONS = {
     "automation.create": "automation",
     "automation.update": "update",
     "review.trigger": "review",
+    **dict.fromkeys(("project.configure", "project.update"), "config"),
 }
 _FIRST_WORDS = {words.split()[0] for words in _COMMANDS}
 # The input of tools and actions, and the field each key fills.
@@ -156,7 +177,7 @@ _RUNNERS = {
 _SCRIPT_RUNNERS = {"flock", "script", "su", "trap", "watch"}
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc", "time"}
 _SHELLS = {"bash", "dash", "ksh", "sh", "zsh"}
-_STARTERS = _SHELLS | {"ao", "eval"}
+_STARTERS = _SHELLS | _PROGRAMS.keys() | {"eval"}
 _SHELL_VALUE = re.compile(r"[-+]\w*[oO]|--(?:rcfile|init-file)")
 
 _ASSIGNMENT = re.compile(r"(\w+)(?:\[[^]]*\])?\+?=")
@@ -176,7 +197,7 @@ _MENTION = re.compile(r"""(?<![\w.-])ao(?:\.exe)?['"]?(?=((?:(?:[ \t]|\\\n)+[\w.
 
 
 def read_command(text: str) -> list[Start]:
-    """The starts in a shell command, in the order the text gives them."""
+    """The starts and changes in a shell command, in the order the text gives them."""
     return _Reader(len(text)).script(text.replace("\0", ""))
 
 
@@ -189,6 +210,8 @@ def read_tool(name: str, data: object) -> list[Start]:
     if tool == "call":
         call = data if isinstance(data, dict) else {}
         kind, data = _ACTIONS.get(str(call.get("action")), ""), call.get("input") or {}
+    if kind == "config":  # A call does one thing, so nothing starts after the change.
+        return []
     values = _read_input(kind, data)
     return _start(kind, values or {}, unclear=values is None)
 
@@ -313,6 +336,9 @@ class _Reader:
                 break
             if program == "ao":
                 return self.ao(command, at)
+            # A folder can have the same name, so one of the commands has to follow.
+            if program == "orchalyst" and _CHANGES.keys() & set(words[at + 1 : at + 2]):
+                return self.ao(command, at, program)
             if program == "eval":
                 return self.script(" ".join(words[at + 1 :]))
             if program in _SHELLS:
@@ -354,11 +380,12 @@ class _Reader:
             return self.script(_stdin(command))
         return []
 
-    def ao(self, command: "_Command", at: int) -> list[Start]:
-        """Read the words after `ao` the way its command line does."""
+    def ao(self, command: "_Command", at: int, program: str = "ao") -> list[Start]:
+        """Read the words after `ao`, or after `orchalyst`, the way its command line does."""
+        commands, options = _PROGRAMS[program]
         words = _fed(command.words, at)
         values: dict[str, str] = {}
-        places = list(_arguments(words, 1, values))
+        places = list(_arguments(words, 1, values, options))
         arguments = [words[place] for place in places]
         if any(values.get(option) in _ON for option in ("help", "dry-run", "check")):
             return []
@@ -366,8 +393,8 @@ class _Reader:
         skipped = len(list(takewhile(lambda word: "\0" in word, arguments)))
         unclear |= skipped > 0
         verb = arguments[skipped : skipped + 2]
-        size = 1 if verb and verb[0] in _COMMANDS else 2
-        spec = _COMMANDS.get(" ".join(verb[:size]))
+        size = 1 if verb and verb[0] in commands else 2
+        spec = commands.get(" ".join(verb[:size]))
         if not spec or verb[0] == "call" and "\0" in "".join(verb[1:]):
             held = places[: skipped + 2] if verb and verb[0] in _FIRST_WORDS else places[:skipped]
             return self.follow(words, held, command)
@@ -418,8 +445,10 @@ def _fed(words: list[str], at: int) -> list[str]:
     return rest
 
 
-def _arguments(words: list[str], at: int, values: dict[str, str]) -> Iterator[int]:
-    """Where the arguments of `ao` stand from `at` on. The options go into `values`."""
+def _arguments(
+    words: list[str], at: int, values: dict[str, str], options: dict[str, str] = _OPTIONS
+) -> Iterator[int]:
+    """Where the arguments stand from `at` on. What the options give goes into `values`."""
     while at < len(words):
         word = words[at]
         at += 1
@@ -433,12 +462,12 @@ def _arguments(words: list[str], at: int, values: dict[str, str]) -> Iterator[in
         if word[1] != "-":
             option, given = _SHORT.get(word[1], word[1]), word[2:]
             value = given.removeprefix("=")
-        if option not in _OPTIONS:
+        if option not in options:
             values[option] = value or "true"
         elif given:
-            values[_OPTIONS[option]] = value
+            values[options[option]] = value
         else:
-            values[_OPTIONS[option]] = "".join(words[at : at + 1])
+            values[options[option]] = "".join(words[at : at + 1])
             at += 1
 
 
@@ -498,6 +527,8 @@ def _start(
         kind = "automation" if unclear or values.keys() & {"agent", "model", "effort"} else ""
     elif kind == "task":
         kind = "worker" if unclear or values.get("worker") in _ON else ""
+    elif kind == "setup":  # without "--apply" it only shows what would change
+        kind = "config" if unclear or values.get("apply") in _ON else ""
     if not kind:
         return []
     if kind == "automation":
@@ -505,15 +536,16 @@ def _start(
     elif values.get("kind") in ("orchestrator", "subagent"):
         kind = values["kind"]
     standalone = values.get("standalone") in _ON and not values.get("project")
-    home = "project" if kind in ("worker", "orchestrator", "automation") else "session"
+    fields = ("project", "host") if kind == "config" else _FIELDS
+    home = "session" if kind in ("switch", "fork", "subagent", "review") else "project"
     for field, current in _CURRENT.items():
         if values.get(field) in (None, "", current):
             unknown = field == home and current[1:-1] in changed and not standalone
             values[field] = _HIDDEN if unknown else ""
-    hidden = tuple(field for field in ("kind", *_FIELDS) if "\0" in values.get(field, ""))
+    hidden = tuple(field for field in ("kind", *fields) if "\0" in values.get(field, ""))
     start = Start(
         kind,
-        **{field: values[field].split("\0")[0] for field in _FIELDS if field in values},
+        **{field: values[field].split("\0")[0] for field in fields if field in values},
         unreadable=("command",) if unclear else hidden,
         standalone=standalone,
     )

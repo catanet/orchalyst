@@ -790,6 +790,90 @@ class CallTests(Table):
         )
 
 
+class ConfigTests(Table):
+    """Commands that change what a start is judged by."""
+
+    def test_changes_to_a_project(self):
+        texts = (
+            "ao project set-config p --worker-agent codex --model m --permission auto",
+            "ao project set-config --env A=B --agent-rules 'Use ao spawn' p",
+            'ao project set-config p --config-json "$(cat config.json)"',
+            'ao orchestrator set-config p --orchestrator-rules "$RULES"',
+            """ao call project.configure --input '{"id":"p","config":{"env":{"A":"B"}}}'""",
+            """ao call project.update --input '{"id":"p","name":"P"}'""",
+            "orchalyst setup p --apply",
+            "orchalyst setup --orchestrator --effort max --worker --reset p --align-idle --apply",
+            '~/.local/bin/orchalyst restore p "$BACKUP" --apply',
+            'orchalyst allow p --agent codex --model "$M" --effort max --reason "ao spawn"',
+            "timeout 60 orchalyst setup p --apply | tail -5",
+            "python3 -m orchalyst setup p --apply",
+        )
+        self.check(*((text, Start("config", project="p")) for text in texts))
+
+    def test_the_project_of_a_change(self):
+        hidden = Start("config", unreadable=("project",))
+        self.check(
+            ('orchalyst setup "$AO_PROJECT_ID" --apply', Start("config")),
+            ("AO_PROJECT_ID=q; orchalyst setup $AO_PROJECT_ID --apply", hidden),
+            ('orchalyst setup "$P" --only $M --apply', hidden),
+            ('orchalyst restore "$P" "$BACKUP" --apply', hidden),
+            ("for p in p q; do orchalyst setup $p --apply; done", hidden),
+            ("orchalyst allow $P --agent codex", hidden),
+            ('ao project set-config "$P" --model "$M"', hidden),
+            ('echo "{\\"id\\":\\"$P\\"}" | ao call project.configure --input -', hidden),
+            ("ao project set-config p --host demo", Start("config", project="p", host="demo")),
+        )
+
+    def test_a_change_that_is_not_written_out(self):
+        unclear = Start("config", unreadable=("command",))
+        self.check(
+            ('ao call project.configure --input "$INPUT"', unclear),
+            ("ao project set-config p 'x", unclear),
+            (
+                "orchalyst setup p $OPTIONS",
+                Start("config", project="p", unreadable=("command",)),
+            ),
+            (
+                "c='orchalyst allow p; ao spawn'; eval \"$c\"",
+                unclear,
+                Start("worker", unreadable=("command",)),
+            ),
+        )
+
+    def test_changes_and_starts_keep_their_order(self):
+        config = Start("config", project="p")
+        self.check(
+            ("orchalyst allow p --reason Yes && ao spawn --name x", config, named("x")),
+            ("ao spawn --name x; ao project set-config p --model m", named("x"), config),
+        )
+
+    def test_commands_that_change_nothing(self):
+        self.not_found(
+            "orchalyst",
+            "orchalyst setup p",
+            "orchalyst setup p --only opus --orchestrator --reset",
+            "orchalyst setup p --apply --help",
+            "orchalyst restore p backup.json",
+            "orchalyst allow -h",
+            "orchalyst check p",
+            "orchalyst config --project p --only opus",
+            "orchalyst clear-pending p --apply",
+            "orchalyst answer p later",
+            "ao project set-config --help",
+            "ao project set-config p --dry-run",
+            "ao project get p",
+            "ao orchestrator pause p",
+            "ao call project.get --input '{\"id\":\"p\"}'",
+            "echo orchalyst setup p --apply",
+            "git commit -m 'Run orchalyst setup p --apply'",
+            "cat > notes.md <<'EOF'\norchalyst allow p\nEOF",
+            "ao send --message 'ao project set-config p'",
+        )
+
+    def test_a_folder_with_the_name_of_the_command(self):
+        self.found("run_in ~/orchalyst ao spawn --name x", "mkdir orchalyst; ao spawn --name x")
+
+
 class HeredocTests(Table):
     def test_a_heredoc_body_is_text(self):
         self.not_found(
@@ -1057,6 +1141,8 @@ class ToolTests(unittest.TestCase):
             ("mcp__ao__session_list", None),
             ("mcp__ao__call", {"action": "session.list", "input": {"projectId": "p"}}),
             ("mcp__ao__call", {"action": ["session.spawn"]}),
+            ("mcp__ao__call", {"action": "project.configure", "input": {"id": "p"}}),
+            ("mcp__ao__call", {"action": "project.update"}),
             ("mcp__demo__session_spawn", {"prompt": "Go"}),
             ("session_spawn", {"prompt": "Go"}),
             ("Bash", {"command": "ao spawn"}),
