@@ -102,11 +102,11 @@ class SettingsFlowTests(CliCase):
                 out, _ = self.invoke(0, "setup", "p")
                 (note,) = (line for line in out.splitlines() if "note: Bypass permissions" in line)
                 self.assertEqual("built-in default" in note, not choice)
-                _, _, command = note.partition("To change it: orchalyst ")
+                _, _, command = note.partition("To leave approvals as they are: orchalyst ")
                 self.invoke(0, *command.split())
                 self.assertEqual(settings.load(core.ROOT)["defaults"], {})
                 out, _ = self.invoke(0, "setup", "p")
-                self.assertIn("worker approval auto -> default", out)
+                self.assertNotIn(" approval ", out)
                 self.assertNotIn("bypass", out.lower())
 
     def test_a_refused_write_can_simply_be_retried(self):

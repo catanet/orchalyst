@@ -308,15 +308,17 @@ class ScreenTests(unittest.TestCase):
             confirm = screens.open_page(preview.items[-1])
             receipt = screens.open_page(confirm.items[-1])
         self.assertEqual(receipt.title, "Saved  /  p")
-        note = (
-            "Bypass permissions lets agents act without asking you. It is orchalyst's built-in "
-            "default. To change it: orchalyst config --project p --worker --approval default"
+        meaning = (
+            "Bypass permissions lets agents act without asking you. It is orchalyst's built-in default. "
         )
-        for page in (preview, confirm, receipt):
+        command = "orchalyst config --project p --worker --approval"
+        keep = f"To leave approvals as they are: {command} keep"
+        change = f"To change it: {command} default, then run setup again."
+        for page, advice in ((preview, keep), (confirm, keep), (receipt, change)):
             with self.subTest(page.title):
                 self.assertIn(("WARNING: worker approval auto -> bypass-permissions", "warn"), page.lines)
                 self.assertIn(("orchestrator approval bypass-permissions -> default", ""), page.lines)
-                self.assertIn((note, "warn"), page.lines)
+                self.assertIn((meaning + advice, "warn"), page.lines)
 
 
 class DetailTests(unittest.TestCase):
