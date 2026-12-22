@@ -254,10 +254,11 @@ It keeps a cooperative coordinator on your settings. It is not a sandbox, and it
 - **Claude Code's own subagents,** which run inside a chat, and chats in Codex or another agent.
 - **The right tier.** When workers are picked by task, it can tell that a model fits no tier, not that the task got the wrong one.
 - **Hidden starts,** made by a script file or another program, over SSH, or with the whole command in a variable or an alias. Like a worker started in the app or by an automation, one is reported on the next turn of its project's coordinator.
+- **Hidden targets.** From a chat of a project without settings in force, a start with its project, session or host in a variable is not checked, even if it goes to a project that has them.
 - **Other hosts.** A start with `--host` is not checked, even if it names this host, since each host has its own settings.
 - **The approval mode of a running session,** which Orchestrator does not report, so a fork is not checked for it.
-- **A check that hangs.** Claude Code runs a command whose check has not answered within 60 seconds.
-- **Windows.** The hooks are built for Linux and WSL, and untested on Windows.
+- **A check that crashes or hangs.** If the `orchalyst` command itself crashes, or has not answered within 60 seconds, the start goes through. The coordinator's next turn names a worker that does not fit.
+- **Windows.** The hooks are built for Linux and WSL, and untested on Windows. Without Git Bash they cannot run there, so nothing is checked and nothing is blocked.
 
 ## Private reviews
 
