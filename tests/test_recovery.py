@@ -36,6 +36,9 @@ class Case(unittest.TestCase):
     def backup(self):
         return next(core.ROOT.glob("backups/*.json"))
 
+    def newest(self):
+        return max(core.ROOT.glob("backups/*.json"), key=lambda path: path.name)
+
     def restore(self, source=None, align=True, apply=True):
         return core.setup(
             argparse.Namespace(
@@ -982,7 +985,7 @@ class AppliedRecordTests(Case):
         save.assert_not_called()
         for held in (None, {key: value for key, value in first.items() if key != "profile"}):
             settings.save_applied(core.ROOT, "p", held)
-            self.args.apply = False
+            self.args.apply, self.args.preview_id = False, None
             core.setup(self.args)
             self.assertEqual(self.record(), held)
             self.args.apply = True
@@ -991,6 +994,7 @@ class AppliedRecordTests(Case):
         # A new Sonnet changes what workers may use, though not the project's own settings.
         models = catalog()
         models["sonnet"] = models["claude-sonnet-5-6"] = {**models["sonnet"], "id": "claude-sonnet-5-6"}
+        self.args.preview_id = None
         with patch.object(self.h, "catalog", return_value=(models, [])):
             self.assertEqual(core.setup(self.args), 0)
         self.assertEqual(self.record()["choices"]["standard"][1][1], "claude-sonnet-5-6")
@@ -1089,8 +1093,108 @@ class AppliedRecordTests(Case):
         self.h.p = copy.deepcopy(self.original)
         self.h.live.update(model=self.selection[1], effort=self.selection[2])
         self.assertIsNotNone(self.record())
-        self.assertEqual(self.restore(align=False), 0)
-        self.assertIn("no settings changes", self.output.getvalue())
+        args = self.restoring(self.newest())
+        self.assertEqual(core.setup(args), 0)
+        self.assertTrue(args.changed)  # So the app offers to apply it.
+        args.apply = True
+        self.assertEqual(core.setup(args), 0)
+        lines = self.output.getvalue().splitlines()
+        self.assertEqual(lines.count("  applied record removed"), 2)
+        self.assertEqual(lines.count("  no changes to the project"), 2)
+        self.assertIsNone(self.record())
+        args = self.restoring(self.newest())
+        self.assertEqual(core.setup(args), 0)
+        self.assertFalse(args.changed)
+        self.assertEqual(self.output.getvalue().splitlines()[-1], "  no settings changes")
+
+    def restoring(self, file):
+        return argparse.Namespace(
+            project="p", action="restore", backup=str(file), apply=False, align_idle=False
+        )
+
+    def record_lines(self, file):
+        """What the preview of a restore says about the record."""
+        shown = self.preview(**vars(self.restoring(file)))
+        return [line for line in shown if line.startswith("applied record")]
+
+    def test_a_restore_preview_shows_what_changes_in_the_record(self):
+        opus, astra = "claude-code/claude-opus-5-5/max", "codex/gpt-6.3-astra/max"
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.record_lines(self.newest()), ["applied record removed"])
+        self.configure(Edit(only="opus"))
+        self.assertNotIn("applied record", "\n".join(self.preview()))
+        self.assertEqual(core.setup(self.args), 0)
+        file = self.newest()
+        self.assertEqual(self.record_lines(file), [
+            f"applied record worker {opus} -> {astra}",
+            "applied record mode only -> by-task",
+            "applied record worker models claude-opus-5-5 -> claude-haiku-5-5, claude-opus-5-5, "
+            "claude-sonnet-5-5, gpt-6.1-terra, gpt-6.2-sol, gpt-6.3-astra",
+        ])
+        # Anyone can edit a backup, so a value that no setup left there shows too.
+        backup = json.loads(file.read_text())
+
+        def edited(**parts):
+            backup["applied"] = {**self.record(), **parts}
+            file.write_text(json.dumps(backup))
+            return self.record_lines(file)
+
+        targets = self.record()["targets"]
+        targets["worker"]["approval"] = "auto"
+        self.assertEqual(edited(targets=targets, profile="inherit"), [
+            "applied record worker approval bypass-permissions -> auto",
+            "applied record profile adaptive -> inherit",
+        ])
+        self.assertEqual(edited(policy="1.0"), ["applied record updated"])
+        self.assertEqual(edited(), [])
+        settings.save_applied(core.ROOT, "p", None)
+        self.assertEqual(self.record_lines(file), [
+            "applied record orchestrator unset -> claude-code/claude-opus-5-5/xhigh",
+            "applied record orchestrator approval unset -> bypass-permissions",
+            f"applied record worker unset -> {opus}",
+            "applied record worker approval unset -> bypass-permissions",
+            f"applied record reviewer unset -> {opus}",
+            "applied record reviewer approval unset -> keep",
+            "applied record mode unset -> only",
+            "applied record worker models unset -> claude-opus-5-5",
+            "applied record profile unset -> adaptive",
+        ])
+
+    def test_a_record_changed_after_the_restore_preview_is_refused(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.configure(Edit(roles={"worker": {"effort": "high"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        file, held, ready = self.newest(), self.record(), self.h.project("p")
+        backup, other = json.loads(file.read_text()), self.record()
+        other["targets"]["worker"]["approval"] = "auto"
+
+        def edit_the_backup():
+            file.write_text(json.dumps({**backup, "applied": other}))
+
+        def edit_the_record():
+            settings.save_applied(core.ROOT, "p", other)
+
+        for edit in (edit_the_backup, edit_the_record):
+            with self.subTest(edit.__name__):
+                file.write_text(json.dumps(backup))
+                settings.save_applied(core.ROOT, "p", held)
+                args = self.restoring(file)
+                self.assertEqual(core.setup(args), 0)
+                edit()
+                args.apply = True
+                with self.assertRaisesRegex(core.Issue, "new preview"):
+                    core.setup(args)
+                self.assertEqual(self.h.p, ready)
+
+    def test_a_backup_leaves_out_the_record_of_another_folder(self):
+        self.assertEqual(core.setup(self.args), 0)
+        self.h.p["path"] = "/elsewhere"  # The project moved, and its record names the old folder.
+        moved = self.h.project("p")
+        self.configure(Edit(roles={"worker": {"effort": "high"}}))
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertIsNone(json.loads(self.newest().read_text())["applied"])
+        self.assertEqual(self.restore(self.newest()), 0)
+        self.assertEqual(self.h.p, moved)
         self.assertIsNone(self.record())
 
 
@@ -1213,9 +1317,6 @@ class BackupTests(Case):
         "orchestratorRules", "agentRules", "workersRequestReview", "autoReview", "worker",
         "orchestrator",
     )
-
-    def newest(self):
-        return max(core.ROOT.glob("backups/*.json"), key=lambda path: path.name)
 
     def six(self, config):
         return {key: config[key] for key in self.SIX if key in config}
@@ -1396,6 +1497,9 @@ class BackupTests(Case):
         record = json.loads(source.read_text())
         before = record["before"]
         six = {key: value for key, value in before.items() if key != "reviewers"}
+        applied = self.record()
+        loose = copy.deepcopy(applied)
+        loose["targets"]["worker"]["approval"] = "anything"
         cases = {
             "managed is not a list": dict(record, managed="worker"),
             "managed has an unknown field": dict(record, managed=[*record["managed"], "env"]),
@@ -1406,6 +1510,8 @@ class BackupTests(Case):
             "a record, yet no list": {k: v for k, v in record.items() if k != "managed"} | {"before": six},
             "a record of another project": dict(record, applied={"version": 1, "project": "q"}),
             "a record that is not one": dict(record, applied=[]),
+            "a record of another folder": dict(record, applied={**applied, "rootHash": core.digest("/q")}),
+            "a record with an unknown approval": dict(record, applied=loose),
             "reviewers is not a list": dict(record, before={**before, "reviewers": 5}),
             "a reviewer is not an object": dict(record, before={**before, "reviewers": ["codex"]}),
             "a reviewer without a name": dict(record, before={**before, "reviewers": [{"harness": 1}]}),
@@ -1424,6 +1530,7 @@ class BackupTests(Case):
                 source.write_text(json.dumps(bad))
                 self.restore(source)
         self.assertEqual(self.h.p, ready)
-        source.write_text(json.dumps(record))
+        source.write_text(json.dumps(dict(record, applied=applied)))
         self.assertEqual(self.restore(source), 0)
         self.assert_original()
+        self.assertEqual(self.record(), applied)
