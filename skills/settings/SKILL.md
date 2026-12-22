@@ -49,7 +49,7 @@ Offer up to four choices:
 Options combine, and a role comes before its `--agent`, `--model`, `--effort` or `--approval`: `--only astra --orchestrator --effort max`. `orchalyst setup --help` lists them all.
 
 1. Put the whole answer in one `setup` command. As shown it only previews: tell the user what changes.
-2. If it changes more than the user chose, such as an approval mode, hold that back with `--worker --approval keep` and ask about it.
+2. If it changes more than the user chose, such as an approval mode, hold that back and ask about it: `--worker --approval keep --orchestrator --approval keep`, for the roles whose mode would change without the user's word.
 3. Run the same command with `--apply`. The answer was the approval, so do not ask again.
 4. Run `orchalyst check PROJECT`. If it names your own session, or the chat of a relay project, switch that one to the values after the arrow: `ao session switch ID --model MODEL --effort EFFORT`. They count from its next turn. Never add `--force`: if the switch is refused, ask the user to switch that chat.
 
