@@ -1229,6 +1229,18 @@ class ConfigTests(CliCase):
                 out, _ = self.invoke(0, "config", *back.split())
                 self.assertEqual(out.splitlines()[1:], shown)
 
+    def test_a_reset_meant_for_only_does_not_bring_bypass_back(self):
+        off = ("--approval", "default")
+        self.invoke(0, "config", "--orchestrator", *off, "--worker", *off)
+        self.invoke(0, "config", "--only", "opus")
+        before = self.stored()
+        out, err = self.invoke(2, "config", "--only", "opus", "--reset")
+        self.assertEqual(out, "")
+        self.assertIn(
+            "--reset after --only needs its own role: --orchestrator, --worker or --reviewer", err
+        )
+        self.assertEqual(self.stored(), before)
+
     def test_json_prints_the_resolved_settings_and_the_project(self):
         out, err = self.invoke(0, "config", "--json")
         self.assertEqual(err, "")

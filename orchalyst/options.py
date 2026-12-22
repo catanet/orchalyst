@@ -83,7 +83,7 @@ def read_change(parser: argparse.ArgumentParser, args) -> Edit | None:
         elif name in ("only", "prefer", "by-task"):
             modes.append((name, value))
             role = "all"
-        elif role == "all" and name != "reset":
+        elif role == "all" and (modes or name != "reset"):
             problem = "needs a role before it"
             if modes:
                 problem = f"after --{modes[-1][0]} needs its own role"
