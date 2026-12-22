@@ -24,8 +24,7 @@ _ONE_START = " A one-time exception covers one start, not an automation, since i
 _ONE_COMMAND = "A one-time exception covers one start. Write this start as a single command."
 _PRIVATELY = (
     "Orchestrator's built-in reviewer posts on the PR under the user's account. Start a private "
-    f"review worker instead: a worker whose name starts with '{REVIEW}', with the project's "
-    "reviewer setting."
+    f"review worker instead: a worker whose name starts with '{REVIEW}'"
 )
 _LEADS = {
     "worker": "Use ",
@@ -87,10 +86,11 @@ def judge(
     if elsewhere or outside:
         return Verdict(True)
     if start.kind == "review":
-        # The reviewer setting is the last choice. A project that inherits has one choice only.
-        reviewer = _choices(applied, saved, "worker", REVIEW)[-1:]
-        options = _instead("worker", "worker", {}, reviewer, applied, saved)
-        return Verdict(False, f"{_PRIVATELY} {options}")
+        choices = _choices(applied, saved, "worker", REVIEW)
+        reviewer = [choice for choice in choices if choice.use == "review"]
+        setting = ", with the project's reviewer setting" if reviewer else ""
+        options = _instead("worker", "worker", {}, reviewer or choices, applied, saved)
+        return Verdict(False, f"{_PRIVATELY}{setting}. {options}")
 
     given = {field: getattr(start, field) for field in FIELDS if getattr(start, field)}
     # None is a value that is given but cannot be read, so it fits nothing.
@@ -179,7 +179,8 @@ def _choices(applied: dict, saved: dict[str, Role], role: str, name: str) -> lis
             ]
         if not any(choice.fits(targets["worker"]) for choice in choices):
             choices.append(_choice("any task", targets["worker"]))
-        if role == "worker" and name.startswith(REVIEW):
+        # A reviewer that the host does not offer has no target.
+        if role == "worker" and name.startswith(REVIEW) and "reviewer" in targets:
             reviewer = dict(targets["reviewer"])
             if reviewer["approval"] == "keep":
                 reviewer["approval"] = approval  # It sets no limit, so the one for workers holds.
