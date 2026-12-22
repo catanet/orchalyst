@@ -22,6 +22,11 @@ _NEW = ("worker", "orchestrator")  # starts that take what they leave out from t
 _WRITE_OUT = "Write every value out in the command itself."
 _ONE_START = " A one-time exception covers one start, not an automation, since its runs repeat."
 _ONE_COMMAND = "A one-time exception covers one start. Write this start as a single command."
+_PRIVATELY = (
+    "Orchestrator's built-in reviewer posts on the PR under the user's account. Start a private "
+    f"review worker instead: a worker whose name starts with '{REVIEW}', with the project's "
+    "reviewer setting."
+)
 _LEADS = {
     "worker": "Use ",
     "orchestrator": "Use ",
@@ -72,14 +77,20 @@ def judge(
 ) -> Verdict:
     """Say whether a start may go ahead and, if not, what to run instead.
 
-    An exception covers one start, so mark it used before judging the next one. It never covers a
-    start that may repeat, nor an automation, whose runs repeat.
+    Orchestrator's built-in reviewer is refused, with or without an exception. An exception covers
+    one start, so mark it used before judging the next one. It never covers a start that may
+    repeat, nor an automation, whose runs repeat.
     """
-    # No setting limits a review. Another machine has its own, a worker without a project none.
+    # Another machine has its own settings, a worker without a project none.
     elsewhere = start.host and "host" not in start.unreadable
     outside = start.standalone and "command" not in start.unreadable
-    if start.kind == "review" or elsewhere or outside:
+    if elsewhere or outside:
         return Verdict(True)
+    if start.kind == "review":
+        # The reviewer setting is the last choice. A project that inherits has one choice only.
+        reviewer = _choices(applied, saved, "worker", REVIEW)[-1:]
+        options = _instead("worker", "worker", {}, reviewer, applied, saved)
+        return Verdict(False, f"{_PRIVATELY} {options}")
 
     given = {field: getattr(start, field) for field in FIELDS if getattr(start, field)}
     # None is a value that is given but cannot be read, so it fits nothing.
