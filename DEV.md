@@ -84,7 +84,9 @@ The release tests cover a piped install, a repeat install, keeping an earlier `o
 
 ## Vendored libraries
 
-`orchalyst/vendor/` holds the terminal app's pinned libraries (Rich, prompt-toolkit, wcwidth, Pygments, markdown-it-py and mdurl) with their licenses and metadata, listed with their SHA-256 digests in `VENDORED.json`. `python3 scripts/vendor.py` downloads the pinned wheels with pip, checks each digest and swaps in the new tree. It needs network access and runs only on a maintainer's machine. To change a pin, update the version and digest in `scripts/vendor.py`, rerun it, and review the vendored diff with its licenses. Building, testing and installing never fetch anything. In the installed program only the terminal app loads these libraries; the capture script and the UI tests also use them.
+`orchalyst/vendor/` holds the terminal app's pinned libraries (Rich, prompt-toolkit, wcwidth and Pygments) with their licenses and metadata, listed with their SHA-256 digests in `VENDORED.json`. `python3 scripts/vendor.py` downloads the pinned wheels with pip, checks each digest and swaps in the new tree. It needs network access and runs only on a maintainer's machine. To change a pin, update the version and digest in `scripts/vendor.py`, rerun it, and review the vendored diff with its licenses. Building, testing and installing never fetch anything. In the installed program only the terminal app loads these libraries; the capture script and the UI tests also use them.
+
+Only libraries that the program can import belong here. Rich also requires markdown-it-py, but only for `rich.markdown`, which the program never imports, so it is left out. The tests check both.
 
 ## README images
 
