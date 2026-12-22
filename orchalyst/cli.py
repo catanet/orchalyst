@@ -314,11 +314,14 @@ def compare_project(p, s, models, notes, approvals):
     if "reviewer" in approvals and len(p["config"].get("reviewers") or []) > 1:
         approvals = [role for role in approvals if role != "reviewer"]
         print_line(f"  {pid} has more than one reviewer, and setup leaves that list alone")
+    # A worker without an approval of its own follows its orchestrator, which setup may change.
+    goals = {role: getattr(s, role) for role in settings.ALL_ROLES}
     on_bypass = [
         role
         for role in approvals
-        if getattr(s, role).approval == "keep"
-        and core.approval(p["config"], role) == "bypass-permissions"
+        if goals[role].approval == "keep"
+        and core.approval(p["config"], role) == core.BYPASS
+        and core.approval_in_effect(p["config"], role, goals)[0] == core.BYPASS
     ]
     if on_bypass:
         print_line(

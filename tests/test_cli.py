@@ -1405,6 +1405,32 @@ class ConfigTests(CliCase):
         for role in ("worker", "orchestrator"):
             self.assertIn(f"  {role} approval bypass-permissions -> default", out.splitlines())
 
+    def test_keep_names_a_role_that_stays_on_bypass_without_an_approval_of_its_own(self):
+        def on(mode):
+            return {"agentConfig": {"permissions": mode}}
+
+        for config, orchestrator, named in (
+            (on("bypass-permissions"), "keep", "worker and orchestrator"),  # For the whole project.
+            # A worker without an approval of its own follows its orchestrator.
+            ({"orchestrator": on("bypass-permissions")}, "keep", "worker and orchestrator"),
+            ({"orchestrator": on("bypass-permissions")}, "bypass", "worker"),
+            ({"orchestrator": on("bypass-permissions")}, "default", ""),
+            ({"orchestrator": on("auto")}, "bypass", ""),
+        ):
+            with self.subTest(config=config, orchestrator=orchestrator):
+                self.state["projects"]["p"]["config"] = config
+                self.save()
+                worker = "--worker --approval keep"
+                both = f"{worker} --orchestrator --approval {orchestrator}"
+                # The orchestrator's approval still counts if another command set it before.
+                for options, roles in ((both, named), (worker, named and "worker")):
+                    out, _ = self.invoke(0, "config", "--project", "p", *options.split())
+                    found = re.findall("p stays on bypass-permissions for the (.+), since", out)
+                    self.assertEqual(found, [roles] if roles else [])
+                # Setup says the same: it moves the worker only where config does not name it.
+                out, _ = self.invoke(0, "setup", "p")
+                self.assertEqual("  worker approval " in out, not named)
+
     def test_keep_is_no_news_for_a_project_on_another_mode(self):
         keep = "--worker --approval keep --orchestrator --approval keep".split()
         self.invoke(0, "setup", "p", *keep, "--apply")
