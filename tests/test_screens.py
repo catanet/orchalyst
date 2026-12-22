@@ -43,6 +43,40 @@ class ScreenTests(unittest.TestCase):
             self.assertIn((label, ""), preview.lines)
             self.assertIn((label, ""), confirm.lines)
 
+    def test_every_change_that_turns_bypass_on_is_a_warning(self):
+        """The engine's lines can say where a mode comes from, before and after the change."""
+        auto, bypass = "auto", "bypass-permissions"
+
+        def config(shared, orchestrator, worker):
+            return {
+                "agentConfig": {"permissions": shared},
+                "orchestrator": {"agentConfig": {"permissions": orchestrator}},
+                "worker": {"agentConfig": {"permissions": worker}},
+            }
+
+        for old, new, lines in (
+            (("", auto, auto), ("", auto, bypass), ["WARNING: worker approval auto -> bypass-permissions"]),
+            ((bypass, auto, auto), (bypass, auto, ""), [
+                "WARNING: worker approval auto -> bypass-permissions (project-wide)",
+            ]),
+            (("", auto, ""), ("", bypass, ""), [
+                "WARNING: orchestrator approval auto -> bypass-permissions",
+                "WARNING: worker approval auto (from the orchestrator) -> "
+                "bypass-permissions (from the orchestrator)",
+            ]),
+            ((bypass, "", ""), (bypass, bypass, bypass), [
+                "orchestrator approval bypass-permissions (project-wide) -> bypass-permissions",
+                "worker approval bypass-permissions (project-wide) -> bypass-permissions",
+            ]),
+            (("", bypass, bypass), ("", bypass, auto), ["worker approval bypass-permissions -> auto"]),
+            (("", auto, auto), ("", auto, "default"), ["worker approval auto -> default"]),
+        ):
+            with self.subTest(old=old, new=new):
+                shown = [screens.change_line(line) for line in core.changes(config(*old), config(*new))]
+                self.assertEqual(shown, [
+                    (line, "warn" if line.startswith("WARNING: ") else "") for line in lines
+                ])
+
     def test_restore_names_backup_date_and_warns_when_review_triggers_turn_on(self):
         fixture = Fixture()
         fixture.p["config"].update(autoReview=False, workersRequestReview=False)

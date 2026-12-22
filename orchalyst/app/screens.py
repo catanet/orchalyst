@@ -304,8 +304,9 @@ def change_line(line: str) -> tuple[str, str]:
         if value == "True":
             return f"WARNING: {REVIEW_LABELS[key]}: on", "warn"
         return f"{REVIEW_LABELS[key]}: off", ""
-    role, _, change = line.partition(" approval ")
-    if role in settings.ALL_ROLES and change.endswith(" -> bypass-permissions"):
+    before, _, after = line.partition(" approval ")[2].partition(" -> ")
+    # Where a mode comes from can follow it, as in "auto (project-wide)".
+    if after.partition(" ")[0] == core.BYPASS != before.partition(" ")[0]:
         return "WARNING: " + line, "warn"
     if line.startswith(BYPASS_NOTE):
         return line.removeprefix("note: "), "warn"
