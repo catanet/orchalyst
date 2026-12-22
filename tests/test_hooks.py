@@ -396,6 +396,17 @@ class ExceptionTests(StartCase):
         self.refuse(create, "settings for p", "this automation")
         self.allow("ao spawn " + ASTRA)
 
+    def test_an_exception_does_not_cover_a_start_that_can_repeat(self):
+        """The hook sees such a command once, however many sessions it starts."""
+        self.permit(ASTRA)
+        for command in (
+            f"for i in 1 2 3; do ao spawn {ASTRA}; done",
+            f"go() {{ ao spawn {ASTRA}; }}; go; go",
+            f"seq 3 | xargs -n1 ao spawn {ASTRA} --prompt",
+        ):
+            self.refuse(command, "settings for p", "this worker")
+        self.allow("ao spawn " + ASTRA)
+
     def test_an_agent_alias_names_the_same_agent(self):
         self.permit("--agent claude --model claude-fable-5 --effort max")
         self.allow("ao spawn --agent claude-code --model claude-fable-5 --effort max")
