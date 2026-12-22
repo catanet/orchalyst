@@ -639,7 +639,7 @@ class AppliedTests(StateTests):
         changes = [((key,), None) for key in self.record if key != "profile"]
         changes += [(("settings", key), None) for key in self.record["settings"]]
         changes += [(("settings", "sources", key), None) for key in self.record["settings"]["sources"]]
-        changes += [(("targets", name), None) for name in targets]
+        changes += [(("targets", name), None) for name in core.ROLES]
         changes += [((part, "worker", key), None) for part in ("settings", "targets") for key in role]
         changes += [(("choices", tier), None) for tier in self.record["choices"]]
         changes += [
@@ -698,6 +698,13 @@ class AppliedTests(StateTests):
         record["choices"] = {tier: [] for tier in settings.FAMILIES}
         for part in ("settings", "targets"):
             record[part]["worker"].update(agent="claude-code", model="claude-fable-5-2")
+        settings.save_applied(self.root, "p", record)
+        self.assertEqual(settings.load_applied(self.root, "p"), record)
+
+    def test_a_record_may_lack_a_target_for_the_reviewer(self):
+        """Setup leaves a list of several reviewers alone, so it does not stop without one."""
+        record = copy.deepcopy(self.record)
+        del record["targets"]["reviewer"]
         settings.save_applied(self.root, "p", record)
         self.assertEqual(settings.load_applied(self.root, "p"), record)
 

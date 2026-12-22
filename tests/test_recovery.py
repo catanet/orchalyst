@@ -784,6 +784,26 @@ class SettingsTests(Case):
         self.assertEqual(self.restore(), 0)
         self.assertNotIn("More than one reviewer", self.output.getvalue())
 
+    def test_several_reviewers_need_no_reviewer_that_this_host_offers(self):
+        entries = [{"harness": "codex"}, {"harness": "claude-code"}]
+        self.h.p["config"]["reviewers"] = copy.deepcopy(entries)
+        before = self.h.project("p")["config"]
+        self.args.change = Edit(roles={"reviewer": {"effort": "minimal"}})
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.h.p["config"]["reviewers"], entries)
+        for role in core.ROLES:
+            self.assertEqual(self.h.p["config"][role], self.desired[role])
+        first, record = self.backup(), self.record()
+        self.assertEqual(sorted(record["targets"]), ["orchestrator", "worker"])
+        # The next setup reads that record from its file, and a restore from a backup.
+        self.args.change = Edit(roles={"worker": {"effort": "high"}})
+        self.assertEqual(core.setup(self.args), 0)
+        self.assertEqual(self.restore(self.newest()), 0)
+        self.assertEqual(self.record(), record)
+        self.assertEqual(self.restore(first), 0)
+        self.assertIsNone(self.record())
+        self.assertEqual(self.h.p["config"], before)
+
 
 class OverrideTests(Case):
     """Setup with settings options: the project's override is previewed, then saved with it."""

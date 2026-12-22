@@ -353,7 +353,8 @@ def valid_applied(record: Any, pid: str) -> bool:
             and "mode" in held
             and held["sources"].keys() == sources.keys()
             and all(value in ("project", "defaults", "built-in") for value in held["sources"].values())
-            and targets.keys() == set(ALL_ROLES)  # Setup stops when one is missing.
+            # Setup stops when one is missing, but needs none for a list of several reviewers.
+            and targets.keys() | {"reviewer"} == set(ALL_ROLES)
             and all(len(role) == len(FIELDS) for role in roles)
             and all(map(pinned, exact))
             and choices.keys() == FAMILIES.keys()

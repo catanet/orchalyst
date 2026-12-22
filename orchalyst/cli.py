@@ -311,7 +311,8 @@ def name_projects(config, pid, approvals):
 def compare_project(p, s, models, notes, approvals):
     """Say where a project does not get an approval just set, and whether setup would change it."""
     pid = p["id"]
-    if "reviewer" in approvals and len(p["config"].get("reviewers") or []) > 1:
+    several = len(p["config"].get("reviewers") or []) > 1
+    if several and "reviewer" in approvals:
         approvals = [role for role in approvals if role != "reviewer"]
         print_line(f"  {pid} has more than one reviewer, and setup leaves that list alone")
     # A worker without an approval of its own follows its orchestrator, which setup may change.
@@ -330,7 +331,7 @@ def compare_project(p, s, models, notes, approvals):
         )
         default = settings.Edit(roles={role: {"approval": "default"} for role in on_bypass})
         print_command("To change it", pid, default)
-    why = not_offered(models, notes, s)
+    why = not_offered(models, notes, s, core.ROLES if several else settings.ALL_ROLES)
     if why:
         raise Issue(why)
     mode, _ = core.source_rules(p)
@@ -338,11 +339,11 @@ def compare_project(p, s, models, notes, approvals):
         print_line(f"  {pid} does not match yet. Run: orchalyst setup {pid}")
 
 
-def not_offered(models, notes, s):
-    """Which roles this host cannot run, and why. Empty if it can run them all."""
+def not_offered(models, notes, s, roles=settings.ALL_ROLES):
+    """Which of these roles this host cannot run, and why. Empty if it can run them all."""
     offered = core.targets(models, s)
     reasons = []
-    for role in settings.ALL_ROLES:
+    for role in roles:
         if role not in offered:
             # A catalog that could not be read says nothing about what its agent offers.
             agent = getattr(s, role).agent
