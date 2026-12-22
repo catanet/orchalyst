@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -14,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.helpers import FAKE_AO, HOSTILE, temp_env, written
-from orchalyst import cli, core
+from orchalyst import cli, core, settings
 from tests.test_policy import Fixture, catalog
 
 
@@ -63,6 +64,8 @@ class CliCase(unittest.TestCase):
         # The daemon only ever stores and returns a normalized config.
         h.p["config"].update(
             agentConfig={},
+            attribution={},
+            containerReap={},
             trackerIntake={},
             orchestrator={"agentConfig": {}},
             reviewers=[{"harness": "codex", "agentConfig": {}}],
@@ -184,7 +187,7 @@ class CliTests(CliCase):
                     self.assertEqual(data["reviews"][0]["source"], HOSTILE)
 
     def test_setup_and_restore_text(self):
-        self.state["projects"]["p"]["config"]["worker"]["agent"] = HOSTILE
+        self.state["projects"]["p"]["config"]["worker"]["agentConfig"]["model"] = HOSTILE
         self.state["sessions"][0]["id"] = HOSTILE
         self.save()
         out, err = self.invoke(0, "setup", "p", "--align-idle", "--apply")
@@ -327,7 +330,7 @@ class CliTests(CliCase):
 
     def test_a_save_the_daemon_stores_differently_fails_closed(self):
         # A stored config the daemon would normalize on save, such as one from an older build.
-        del self.state["projects"]["p"]["config"]["trackerIntake"]
+        self.state["projects"]["p"]["config"]["trackerIntake"] = {"enabled": False}
         self.save()
         out, err = self.invoke(3, "setup", "p", "--apply")
         self.assertIn("backup", out)
@@ -349,6 +352,8 @@ class CliTests(CliCase):
             ("config", "p"), ("config", "--worker"), ("config", "--effort", "high"),
             ("setup", "p", "--effort", "high"), ("setup", "p", "--only", "opus", "--by-task"),
             ("config", "--worker", "--agent", "codex", "--model", "opus"),
+            # Only one of the two would change.
+            *(("config", "--only", "opus", "--project", "p", "--project", x) for x in "pq"),
             ("setup", "p", "--only", "opus", "--worker", "--model", "astra"),
             ("inventory", "--local", "--ssh", "box"),
             *(("inventory", "--ssh", value) for value in ("", "=", "a=", "=a", " ", "a= ")),
@@ -434,8 +439,17 @@ class CliTests(CliCase):
         for action, terms in (
             ("check", ("AO_PROJECT_ID", "Worker session", "tier", "specialist", "JSON")),
             ("inventory", ("current host", "SSH", "JSON", "review")),
-            ("config", ("all projects", "save a change at once", "--worker --agent codex", "JSON")),
-            ("setup", ("Project ID", "idle", "Save", "--worker --agent codex")),
+            (
+                "config",
+                (
+                    "all projects", "save a change at once", "--worker --agent codex", "JSON",
+                    "With a project, only its own settings go. Without one, only your defaults do.",
+                ),
+            ),
+            (
+                "setup",
+                ("Project ID", "idle", "Save", "--worker --agent codex", "again with --apply"),
+            ),
             ("restore", ("Project ID", "backup file", "idle", "Save")),
         ):
             with self.subTest(action=action):
@@ -1086,6 +1100,22 @@ class ConfigTests(CliCase):
             ],
         )
 
+    def test_the_plain_command_lists_the_projects_with_their_own_settings(self):
+        self.invoke(0, "config", "--project", "p", "--worker", "--effort", "low")
+        out, _ = self.invoke(0, "config", "--project", "dmeo", "--only", "opus")
+        self.assertEqual(
+            out.splitlines()[-2:], ["  saved", "  dmeo not checked: not registered on this host"]
+        )
+        prior = len(self.calls())
+        out, _ = self.invoke(0, "config")
+        self.assertEqual(out.splitlines()[-1], "  projects with their own settings: dmeo, p")
+        out, _ = self.invoke(0, "config", "--project", "p")
+        self.assertNotIn("dmeo", out)
+        self.assertEqual(len(self.calls()), prior)
+        self.invoke(0, "config", "--project", "dmeo", "--reset")
+        out, _ = self.invoke(0, "config")
+        self.assertEqual(out.splitlines()[-1], "  projects with their own settings: p")
+
     def test_a_change_is_saved_at_once_as_old_and_new(self):
         out, err = self.invoke(0, "config", "--only", "opus", "--reviewer", "--effort", "high")
         self.assertEqual(err, "")
@@ -1226,6 +1256,210 @@ class ConfigTests(CliCase):
         self.assertIn("  worker model astra -> opus", out.splitlines())
         self.assertNotIn("orchalyst setup", out)
 
+    def test_a_change_names_the_projects_whose_own_settings_stand_in_its_way(self):
+        bypass = "--worker --approval bypass --orchestrator --approval bypass"
+        off = "--worker --approval default --orchestrator --approval default"
+        self.invoke(0, "setup", "p", *bypass.split(), "--apply")
+        self.invoke(0, "config", "--project", "q", "--reviewer", "--effort", "low")
+        shown = [
+            "  p keeps its own settings: orchestrator approval bypass-permissions; "
+            "worker approval bypass-permissions",
+            "    To do the same there: orchalyst config --project p " + off,
+        ]
+        out, _ = self.invoke(0, "config", *off.split())
+        self.assertEqual(out.splitlines()[3:], ["  saved", *shown])
+        out, _ = self.invoke(0, "config", *off.split())
+        self.assertEqual(out.splitlines()[1:], ["  no settings changes", *shown])
+        out, _ = self.invoke(0, "config", "--worker", "--approval", "keep")
+        self.assertIn("  p keeps its own settings: worker approval bypass-permissions", out)
+        self.assertNotIn("stays on", out)
+        self.invoke(0, *shown[1].partition(": orchalyst ")[2].split())
+        out, _ = self.invoke(0, "config", *off.split())
+        self.assertNotIn("keeps", out)
+        out, _ = self.invoke(0, "config", "--project", "p", "--reviewer", "--effort", "high")
+        self.assertNotIn("keeps", out)
+
+    def test_only_the_values_a_change_would_replace_are_named(self):
+        codex = "worker agent codex; worker model astra"
+        for own, change, kept in (
+            ("--only astra", "--only opus", codex),
+            ("--only astra", "--by-task", codex + "; workers only the configured worker"),
+            ("--prefer astra", "--by-task", codex + "; workers by task, prefer astra"),
+            ("--worker --model sonnet", "--only opus", "worker model sonnet"),
+            ("--worker --model sonnet --effort low", "--worker --effort high", "worker effort low"),
+            ("--worker --model sonnet", "--by-task", ""),
+            ("--worker --effort low", "--only opus", ""),
+            ("--worker --effort high", "--worker --effort high", ""),
+            ("--worker --effort low", "--worker --reset", "worker effort low"),
+            ("--worker --effort low", "--reviewer --reset", ""),
+            # The same as the built-in value, but the project still does not follow the defaults.
+            ("--worker --approval bypass", "--reset", "worker approval bypass-permissions"),
+        ):
+            with self.subTest(own=own, change=change):
+                # The settings file alone tells, so this works without Orchestrator.
+                with patch.dict(os.environ, {"PATH": ""}):
+                    self.invoke(0, "config", "--reset")
+                    self.invoke(0, "config", "--project", "p", "--reset")
+                    self.invoke(0, "config", "--project", "p", *own.split())
+                    out, _ = self.invoke(0, "config", *change.split())
+                named = [line for line in out.splitlines() if "own settings" in line]
+                self.assertEqual(named, [f"  p keeps its own settings: {kept}"] if kept else [])
+                again = f"    To do the same there: orchalyst config --project p {change}"
+                self.assertEqual(again in out.splitlines(), bool(kept))
+
+    def test_a_value_that_came_along_with_a_change_is_named_too(self):
+        for defaults, own, change, kept, again in (
+            (
+                # A new agent starts on its main model.
+                "--orchestrator --effort high", "--orchestrator --model sol",
+                "--orchestrator --agent codex",
+                "orchestrator model sol", "--orchestrator --agent codex --model astra",
+            ),
+            (
+                # The defaults have this agent already, so they keep its model.
+                "--worker --model sol", "--worker --model opus",
+                "--worker --agent codex",
+                "worker agent claude-code; worker model opus",
+                "--worker --agent codex --model sol",
+            ),
+            (
+                # The worker that --only chose goes with it.
+                "--only opus", "--worker --model sonnet",
+                "--by-task --worker --effort high",
+                "worker agent claude-code; worker model sonnet",
+                "--by-task --worker --effort high --agent codex --model astra",
+            ),
+            *(
+                # A reset drops the worker by itself, and takes no field beside it.
+                (
+                    "--only opus", "--worker --model sonnet", reset + " --by-task",
+                    "worker agent claude-code; worker model sonnet", reset + " --by-task",
+                )
+                for reset in ("--reset", "--worker --reset")
+            ),
+        ):
+            with self.subTest(change=change), patch.dict(os.environ, {"PATH": ""}):
+                self.invoke(0, "config", *defaults.split())
+                self.invoke(0, "config", "--project", "p", *own.split())
+                out, _ = self.invoke(0, "config", *change.split())
+                self.assertIn(f"  p keeps its own settings: {kept}", out.splitlines())
+                self.assertIn(
+                    f"    To do the same there: orchalyst config --project p {again}",
+                    out.splitlines(),
+                )
+                self.invoke(0, "config", "--project", "p", *again.split())
+                same = [
+                    json.loads(self.invoke(0, "config", *project, "--json")[0])
+                    for project in ((), ("--project", "p"))
+                ]
+                for role in settings.ALL_ROLES:
+                    self.assertEqual(same[0][role], same[1][role])
+                for project in ((), ("--project", "p")):
+                    self.invoke(0, "config", *project, "--reset")
+
+    def test_no_command_is_printed_for_an_id_a_shell_could_misread(self):
+        layer = {"worker": {"effort": "low"}}
+        by_hand = {"version": 1, "defaults": {}, "projects": {HOSTILE: layer, "x;id": layer}}
+        settings.save(core.ROOT, by_hand, settings.load(core.ROOT))
+        out, _ = self.invoke(0, "config")
+        self.assertEqual(
+            out.splitlines()[-1],
+            "  projects with their own settings: demo]0;title[2J31mend, x;id",
+        )
+        out, _ = self.invoke(0, "config", "--reset")
+        self.assertIn("  demo]0;title[2J31mend keeps its own settings: worker effort low", out)
+        self.assertIn("  x;id keeps its own settings: worker effort low", out.splitlines())
+        self.assertNotIn("To do the same", out)
+        self.assertTrue(out.replace("\n", "").isprintable())
+
+    def test_a_change_to_keep_names_the_projects_that_stay_on_bypass(self):
+        self.invoke(0, "setup", "p", "--apply")
+        self.state = json.loads(self.file.read_bytes())
+        # On Bypass by hand and never set up here, so it follows no settings.
+        by_hand = {"agentConfig": {"permissions": "bypass-permissions"}}
+        self.state["projects"]["q"] = {"id": "q", "config": {"worker": by_hand}}
+        self.save()
+        keep = "--worker --approval keep --orchestrator --approval keep"
+        stays = [
+            "  p stays on bypass-permissions for the worker and orchestrator, since keep "
+            "leaves it alone",
+            "    To change it: orchalyst config --project p --worker --approval default "
+            "--orchestrator --approval default",
+        ]
+        out, _ = self.invoke(0, "config", *keep.split())
+        self.assertEqual(out.splitlines()[3:], ["  saved", *stays])
+        out, _ = self.invoke(0, "config", *keep.split())
+        self.assertEqual(out.splitlines()[1:], ["  no settings changes", *stays])
+        out, _ = self.invoke(0, "config", "--reviewer", "--effort", "high")
+        self.assertNotIn("stays on", out)
+        # Its own keep holds it there too, whatever the defaults say.
+        self.invoke(0, "config", "--project", "p", *keep.split())
+        out, _ = self.invoke(0, "config", *keep.replace("keep", "default").split())
+        self.assertIn(
+            "  p keeps its own settings: orchestrator approval keep; worker approval keep",
+            out.splitlines(),
+        )
+        self.assertEqual(out.splitlines()[-3:-1], stays)
+        self.invoke(0, *stays[1].partition(": orchalyst ")[2].split())
+        out, _ = self.invoke(0, "setup", "p")
+        for role in ("worker", "orchestrator"):
+            self.assertIn(f"  {role} approval bypass-permissions -> default", out.splitlines())
+
+    def test_keep_names_a_role_that_stays_on_bypass_without_an_approval_of_its_own(self):
+        def on(mode):
+            return {"agentConfig": {"permissions": mode}}
+
+        for config, orchestrator, named in (
+            (on("bypass-permissions"), "keep", "worker and orchestrator"),  # For the whole project.
+            # A worker without an approval of its own follows its orchestrator.
+            ({"orchestrator": on("bypass-permissions")}, "keep", "worker and orchestrator"),
+            ({"orchestrator": on("bypass-permissions")}, "bypass", "worker"),
+            ({"orchestrator": on("bypass-permissions")}, "default", ""),
+            ({"orchestrator": on("auto")}, "bypass", ""),
+        ):
+            with self.subTest(config=config, orchestrator=orchestrator):
+                self.state["projects"]["p"]["config"] = config
+                self.save()
+                worker = "--worker --approval keep"
+                both = f"{worker} --orchestrator --approval {orchestrator}"
+                # The orchestrator's approval still counts if another command set it before.
+                for options, roles in ((both, named), (worker, named and "worker")):
+                    out, _ = self.invoke(0, "config", "--project", "p", *options.split())
+                    found = re.findall("p stays on bypass-permissions for the (.+), since", out)
+                    self.assertEqual(found, [roles] if roles else [])
+                # Setup says the same: it moves the worker only where config does not name it.
+                out, _ = self.invoke(0, "setup", "p")
+                self.assertEqual("  worker approval " in out, not named)
+
+    def test_keep_is_no_news_for_a_project_on_another_mode(self):
+        keep = "--worker --approval keep --orchestrator --approval keep".split()
+        self.invoke(0, "setup", "p", *keep, "--apply")
+        out, _ = self.invoke(0, "config", *keep)
+        self.assertEqual(out.splitlines()[3:], ["  saved"])
+
+    def test_no_approval_reaches_a_list_of_reviewers(self):
+        self.invoke(0, "setup", "p", "--apply")
+        self.state = json.loads(self.file.read_bytes())
+        entry = {"harness": "codex", "agentConfig": {"permissions": "bypass-permissions"}}
+        self.state["projects"]["p"]["config"]["reviewers"] = [entry, entry]
+        self.save()
+        for approval in ("keep", "default"):
+            with self.subTest(approval=approval):
+                out, _ = self.invoke(0, "config", "--reviewer", "--approval", approval)
+                self.assertNotIn("To change it", out)
+                self.assertEqual(
+                    out.splitlines()[-1],
+                    "  p has more than one reviewer, and setup leaves that list alone",
+                )
+        out, _ = self.invoke(0, "config", "--worker", "--approval", "keep")
+        self.assertNotIn("reviewer", out)
+
+    def test_a_reset_can_leave_a_project_on_bypass_too(self):
+        self.invoke(0, "setup", "p", "--reviewer", "--approval", "bypass", "--apply")
+        out, _ = self.invoke(0, "config", "--project", "p", "--reviewer", "--reset")
+        self.assertIn("  reviewer approval bypass-permissions -> keep", out.splitlines())
+        self.assertIn("  p stays on bypass-permissions for the reviewer, since keep", out)
+
     def test_an_unreachable_orchestrator_leaves_the_save_standing(self):
         for effort, change, reason in (
             ("low", {"failure": "not running. secret"}, "project ls: not running (exit 1)"),
@@ -1241,6 +1475,8 @@ class ConfigTests(CliCase):
                     out.splitlines()[-2:], ["  saved", "  projects not checked: " + reason]
                 )
                 self.assertEqual(self.stored()["defaults"], {"worker": {"effort": effort}})
+                out, _ = self.invoke(0, "config", "--project", "p", "--reset")
+                self.assertEqual(out.splitlines()[2:], ["  projects not checked: " + reason])
         with patch.dict(os.environ, {"PATH": ""}):
             out, _ = self.invoke(0, "config", "--worker", "--reset")
         self.assertIn("  projects not checked: Orchestrator CLI not found", out.splitlines())
@@ -1249,34 +1485,85 @@ class ConfigTests(CliCase):
     def test_one_unreadable_project_does_not_hide_the_others(self):
         self.invoke(0, "setup", "p", "--apply")
         self.state = json.loads(self.file.read_bytes())
-        broken = {"id": HOSTILE, "config": {"orchestratorRules": core.START}}
-        # An ID that a shell could misread must never end up in the command to run.
-        odd = {"id": "x;id", "config": self.state["projects"]["p"]["config"]}
-        self.state["projects"] = {HOSTILE: broken, "x;id": odd, **self.state["projects"]}
+        config = self.state["projects"]["p"]["config"]
+        self.state["projects"] = {
+            HOSTILE: {"id": HOSTILE, "config": {"orchestratorRules": core.START}},
+            # An ID that a shell could misread must never end up in a command to run.
+            "x;id": {"id": "x;id", "config": config},
+            "5": {"id": 5, "config": config},
+            "shape": {"id": "shape", "config": {**config, "worker": []}},
+            **self.state["projects"],
+        }
         self.save()
+        out, _ = self.invoke(0, "config", "--worker", "--approval", "keep")
+        self.assertIn("  x;id stays on bypass-permissions for the worker, since keep", out)
+        self.assertNotIn("--project x;id", out)
         out, _ = self.invoke(0, "config", "--only", "opus")
         self.assertIn("  demo]0;title[2J31mend not checked: Ambiguous policy markers", out)
         self.assertIn("  x;id not checked: Project id needs manual quoting", out.splitlines())
+        self.assertIn("  5 not checked: ", out)
+        self.assertIn("  shape not checked: AttributeError", out.splitlines())
         self.assertIn("  p does not match yet. Run: orchalyst setup p", out.splitlines())
         self.assertTrue(out.replace("\n", "").isprintable())
 
-    def test_a_model_that_is_not_offered_is_saved_and_reported(self):
+    def test_a_model_or_effort_that_is_not_offered_is_saved_and_reported(self):
+        for change, missing in (
+            ("--reviewer --effort none", "reviewer: claude-code does not offer opus at none"),
+            # A pinned version stands for its family in every role.
+            (
+                "--only claude-opus-5-9",
+                "orchestrator: claude-code does not offer claude-opus-5-9 at xhigh; "
+                "worker: claude-code does not offer claude-opus-5-9 at max; "
+                "reviewer: claude-code does not offer claude-opus-5-9 at max",
+            ),
+        ):
+            for project in ((), ("--project", "new")):
+                with self.subTest(change=change, project=project):
+                    out, _ = self.invoke(0, "config", *project, *change.split())
+                    self.assertIn("  saved", out.splitlines())
+                    self.assertIn("  note: " + missing, out.splitlines())
+                    self.invoke(0, "config", *project, "--reset")
+        # With projects to compare, the reason is given once, for all of them.
         self.invoke(0, "setup", "p", "--apply")
+        self.state = json.loads(self.file.read_bytes())
+        self.state["projects"]["q"] = {**self.state["projects"]["p"], "id": "q"}
+        self.save()
         out, _ = self.invoke(0, "config", "--worker", "--model", "gpt-9.9-astra")
-        self.assertIn("  saved", out.splitlines())
-        self.assertIn(
-            "  p not checked: worker: codex does not offer gpt-9.9-astra at max", out
+        self.assertEqual(
+            out.splitlines()[-2:],
+            ["  saved", "  p, q not checked: worker: codex does not offer gpt-9.9-astra at max"],
         )
+
+    def test_an_unreadable_catalog_is_not_taken_for_a_missing_model(self):
+        self.state["models"].pop("codex")
+        self.save()
+        failed = "codex: call agent.models: failed (exit 1)"
+        out, _ = self.invoke(0, "config", "--reviewer", "--agent", "codex")
+        self.assertEqual(out.splitlines()[-2:], ["  saved", "  note: " + failed])
+        self.invoke(0, "config", "--reviewer", "--reset")
+        # Only a role that runs on Codex needs its catalog.
+        out, _ = self.invoke(0, "config", "--only", "opus")
+        self.assertEqual(out.splitlines()[-1], "  saved")
+        self.invoke(0, "setup", "p", "--apply")
+        out, _ = self.invoke(0, "config", "--by-task")
+        self.assertEqual(out.splitlines()[-2:], ["  saved", "  p not checked: " + failed])
+        # The approval can be compared without any catalog.
+        out, _ = self.invoke(0, "config", "--worker", "--approval", "keep")
+        self.assertIn("  p stays on bypass-permissions for the worker, since keep", out)
 
     def test_the_command_in_the_bypass_note_works_as_printed(self):
         out, _ = self.invoke(0, "setup", "p")
         self.assertIn("  worker approval auto -> bypass-permissions", out.splitlines())
-        command = re.search(r"orchalyst (config .*)", out)
-        assert command, out
-        out, _ = self.invoke(0, *command[1].split())
+        keep = re.search(r"To leave approvals as they are: orchalyst (config .*)", out)
+        out, _ = self.invoke(0, "setup", "p", "--apply")
+        change = re.search(r"To change it: orchalyst (config .*), then run setup again\.", out)
+        assert keep and change, out
+        self.invoke(0, *change[1].split())
+        out, _ = self.invoke(0, "setup", "p", "--apply")
         self.assertIn("  worker approval bypass-permissions -> default", out.splitlines())
+        self.invoke(0, *keep[1].split())
         out, _ = self.invoke(0, "setup", "p")
-        self.assertNotIn("bypass-permissions", out)
+        self.assertNotIn(" approval ", out)
 
     def test_setup_previews_then_saves_the_same_options(self):
         options = ("--only", "opus", "--worker", "--effort", "high")
@@ -1305,6 +1592,38 @@ class ConfigTests(CliCase):
         self.assertEqual(worker["agent"], "claude-code")
         self.assertEqual(worker["agentConfig"]["model"], "claude-opus-5-5")
         self.assertEqual(worker["agentConfig"]["effort"], "high")
+
+    def test_a_preview_with_options_ends_with_the_command_that_applies_it(self):
+        off = "--worker --approval default --orchestrator --approval default"
+        for options in (off, f"--align-idle {off}"):
+            with self.subTest(options=options):
+                out, _ = self.invoke(0, "setup", "p", *options.split())
+                self.assertEqual(
+                    out.splitlines()[-1],
+                    f"  To apply exactly this: orchalyst setup p {options} --apply",
+                )
+        out, _ = self.invoke(0, *shlex.split(out.rpartition(": orchalyst ")[2]))
+        self.assertNotIn("To apply", out)
+        state = json.loads(self.file.read_bytes())
+        for role in ("worker", "orchestrator"):
+            self.assertEqual(core.approval(state["projects"]["p"]["config"], role), "default")
+        self.assertEqual(state["sessions"][0]["effort"], "xhigh")
+        # The project now has these settings, so there is nothing left to apply.
+        for args in (off.split(), ()):
+            self.assertNotIn("To apply", self.invoke(0, "setup", "p", *args)[0])
+        # Pinning the value it already has is a change that --apply alone would miss.
+        out, _ = self.invoke(0, "setup", "p", "--reviewer", "--effort", "max")
+        self.assertIn("setup p --reviewer --effort max --apply", out.splitlines()[-1])
+
+    def test_a_preview_that_defers_the_chat_still_says_how_to_apply_the_rest(self):
+        self.state["sessions"][0]["status"] = "working"
+        self.save()
+        out, _ = self.invoke(1, "setup", "p", "--only", "Opus", "--align-idle")
+        self.assertIn("deferred", out)
+        self.assertEqual(
+            out.splitlines()[-1],
+            "  To apply exactly this: orchalyst setup p --align-idle --only Opus --apply",
+        )
 
     def test_only_config_and_setup_take_the_settings_options(self):
         for command in (

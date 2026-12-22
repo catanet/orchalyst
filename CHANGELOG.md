@@ -25,8 +25,8 @@ Installing 1.1 changes no project. `check` shows `REVIEW` for every project that
 
 ### Added
 
-- **Settings.** `orchalyst config` sets each role's agent, model, effort and approval mode, for every project or for one, and shows which values you set. `--only MODEL` runs every worker on one model, `--prefer opus` or `--prefer astra` keeps every tier to that line, and an exact model ID pins a version. `setup` takes the same options and saves them with `--apply`. The settings are in `~/.orchalyst/config.json`.
-- **Approval modes and the reviewer.** `check` and `setup` cover the approval mode of the coordinator and worker, and the project's reviewer. Setup replaces the reviewer a project has with your setting, but leaves a list of several alone. Both native review triggers stay off.
+- **Settings.** `orchalyst config` sets each role's agent, model, effort and approval mode, for every project or for one, and shows which values you set. `--only MODEL` runs every worker on one model, `--prefer opus` or `--prefer astra` keeps every tier to that line, and an exact model ID pins a version. `setup` takes the same options and saves them with `--apply`. After a change, `config` names each project that keeps a value of its own or needs setup. The settings are in `~/.orchalyst/config.json`.
+- **Approval modes and the reviewer.** `check` and `setup` cover the approval mode in effect for the coordinator and worker, and the project's reviewer. Setup replaces the reviewer a project has with your setting, but leaves a list of several alone. Both native review triggers stay off.
 - **Terminal app.** A project's page and **Model routing** show the settings in use.
 
 ### Changed
@@ -34,8 +34,15 @@ Installing 1.1 changes no project. `check` shows `REVIEW` for every project that
 - **Effort.** The coordinator's default is xHigh instead of High, and a live coordinator must match its configured effort exactly. High, xHigh and Max all passed before.
 - **Precedence.** The managed instructions put these settings above `CLAUDE.md`, `AGENTS.md` and other project files on agent, model, effort and approval.
 - **Policy version.** The managed rules are now `1.1`.
-- **Backups.** They cover the reviewer too, seven settings instead of six. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
+- **Backups.** They cover the reviewer too, seven settings instead of six, unless the project lists several reviewers. Backups from 1.0 and `orch-policy` still restore, and leave the reviewer alone.
 - **Other hosts.** `inventory` compares a project read over WSL or SSH with the built-in defaults, and a difference there is a note instead of a flag.
+- **Missing models.** `check` flags an agent or model family that the catalog lacks only when your settings can use it, and notes it otherwise.
+- **Bundled libraries.** markdown-it-py and mdurl, which the app never used, are no longer included.
+
+### Fixed
+
+- **Projects without saved settings.** Setup no longer stops with `Readback mismatch` on a project that had no saved settings, and neither does a restore to that state.
+- **Error pages in the app.** A refused setup or restore also shows the notes that name the cause, such as a model catalog that could not be read. The page for a damaged backup says where to choose another.
 
 ## 1.0.0 - 2026-12-21
 

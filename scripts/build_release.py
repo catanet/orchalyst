@@ -51,7 +51,7 @@ def inputs():
             / "METADATA"
         )
         for p in sorted((vendor / mod).rglob("*")):
-            if p.is_file() and (p.suffix in {".py", ".pyi"} or p.name in {"py.typed", "port.yaml"}):
+            if p.is_file() and (p.suffix in {".py", ".pyi"} or p.name == "py.typed"):
                 yield p
 
 

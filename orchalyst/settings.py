@@ -343,6 +343,7 @@ def valid_applied(record: Any, pid: str) -> bool:
             check_layer(copy.deepcopy(layer), "The record")
         roles = [*(held[name] for name in ALL_ROLES), *targets.values()]
         exact = [role["model"] for role in targets.values()] + [model for _, model, _ in routes]
+        sources = resolve({"defaults": {}, "projects": {}}).sources  # One for each value.
         return (
             record["version"] == 1
             and record["project"] == pid
@@ -350,7 +351,9 @@ def valid_applied(record: Any, pid: str) -> bool:
             and re.fullmatch(r"\d+(\.\d+)*", record["policy"]) is not None
             and record.get("profile", PROFILES[0]) in PROFILES
             and "mode" in held
+            and held["sources"].keys() == sources.keys()
             and all(value in ("project", "defaults", "built-in") for value in held["sources"].values())
+            and targets.keys() == set(ALL_ROLES)  # Setup stops when one is missing.
             and all(len(role) == len(FIELDS) for role in roles)
             and all(map(pinned, exact))
             and choices.keys() == FAMILIES.keys()

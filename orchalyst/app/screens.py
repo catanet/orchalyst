@@ -31,7 +31,13 @@ BYPASS_NOTE = "note: Bypass permissions "
 # Engine result lines after an apply, shown in its own words. Exit 1 can mean the
 # settings were saved with the chat left alone, or withheld until a pending switch lands.
 RESULT_LABELS = {"verified complete project config": "Project settings saved and verified."}
-RESULT_PREFIXES = ("settings ", "Project settings ", "Chat switch pending", "no settings changes")
+RESULT_PREFIXES = (
+    "settings ",
+    "Project settings ",
+    "Chat switch pending",
+    "no settings changes",
+    "no changes to the project",
+)
 # Engine outcomes after which the project settings were not written.
 NOT_SAVED = ("settings unchanged", "settings not saved", "Project settings not saved")
 # A dismissed preview may still be running. Serialize stdout captures.
@@ -205,8 +211,9 @@ def settings_lines(page, plain):
 def model_page():
     page = Page("Model routing")
     s = settings.resolve(settings.load(core.ROOT))
-    models, notes = core.Host().catalog()
-    host_warnings(page, notes)
+    models, missing = core.Host().catalog()
+    warnings, unused = core.gaps(models, missing, core.usable(s, "adaptive"))
+    host_warnings(page, warnings)
     page.line("SETTINGS FOR ALL PROJECTS", "accent")
     plain = settings.as_dict(s)
     current = core.targets(models, s)
@@ -225,6 +232,8 @@ def model_page():
             page.line(f"{mid}   {' / '.join(levels)}")
         if not options:
             page.line("No verified model available. Ask before delegating.", "warn")
+    for note in unused:
+        page.line(note, "muted")
     page.line(
         "A project's own settings and restrictions come first. Specialists require an explicit request.",
         "muted",
@@ -304,8 +313,9 @@ def change_line(line: str) -> tuple[str, str]:
         if value == "True":
             return f"WARNING: {REVIEW_LABELS[key]}: on", "warn"
         return f"{REVIEW_LABELS[key]}: off", ""
-    role, _, change = line.partition(" approval ")
-    if role in settings.ALL_ROLES and change.endswith(" -> bypass-permissions"):
+    before, _, after = line.partition(" approval ")[2].partition(" -> ")
+    # Where a mode comes from can follow it, as in "auto (project-wide)".
+    if after.partition(" ")[0] == core.BYPASS != before.partition(" ")[0]:
         return "WARNING: " + line, "warn"
     if line.startswith(BYPASS_NOTE):
         return line.removeprefix("note: "), "warn"
@@ -315,8 +325,8 @@ def change_line(line: str) -> tuple[str, str]:
 
 
 def planned_setting(line: str) -> bool:
-    """Match the engine's planned settings rows: role settings, managed keys and the Bypass note."""
-    if line.startswith(BYPASS_NOTE):
+    """Match the engine's planned rows: role settings, managed keys, the record, the Bypass note."""
+    if line.startswith((BYPASS_NOTE, "applied record ")):
         return True
     head, _, rest = line.partition(" ")
     if head in settings.ALL_ROLES:
@@ -391,7 +401,11 @@ def preview(pid, backup=None, align=False):
 
 def confirm(args, change_lines):
     page = Page("Confirm  /  " + args.project, reviewed_rows=set(), review_offset=0)
-    page.line("Save these changes on this host? A private backup will be created.", "warn")
+    question = "Save these changes on this host?"
+    # The engine backs up only a project it changes, and its preview says when it changes none.
+    if ("no changes to the project", "") not in change_lines:
+        question += " A private backup will be created."
+    page.line(question, "warn")
     page.lines.extend(change_lines)
     page.item("Cancel", "Return to preview", "back")
     page.item("Apply " + args.action, "Write local settings", "apply", args)
