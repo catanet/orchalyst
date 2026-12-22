@@ -13,6 +13,7 @@ import hashlib
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from .files import Issue, check_path, hold_lock, read_private, remove_private, replace_private
 
@@ -34,6 +35,7 @@ LEVELS = {
     "standard": ("low", "medium", "high"),
     "mechanical": ("low", "minimal", "none"),
 }
+PROFILES = ("adaptive", "inherit", "relay")
 ALL_ROLES = ("orchestrator", "worker", "reviewer")
 FIELDS = ("agent", "model", "effort", "approval")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -321,9 +323,42 @@ def applied_file(root, pid):
     return root / ("applied-" + hashlib.sha256(pid.encode("utf-8")).hexdigest() + ".json")
 
 
-def valid_applied(record: object, pid: str) -> bool:
-    """Whether this is a record of settings applied to this project, in a known version."""
-    return isinstance(record, dict) and record.get("version") == 1 and record.get("project") == pid
+def valid_applied(record: Any, pid: str) -> bool:
+    """Whether setup could have written this record for this project, in a known version.
+
+    A backup holds a record too, and anyone can edit that, so its values are checked like
+    those in config.json.
+    """
+    try:
+        held, targets, choices = record["settings"], record["targets"], record["choices"]
+        routes = [route for tier in FAMILIES for route in choices[tier]]
+        # The settings, the targets and each route fit in a layer, which has the checks.
+        layers = [{key: held[key] for key in held if key != "sources"}, targets]
+        layers += [
+            {"worker": {"agent": agent, "model": model, "effort": effort}}
+            for agent, model, efforts in routes
+            for effort in efforts
+        ]
+        for layer in layers:
+            check_layer(copy.deepcopy(layer), "The record")
+        roles = [*(held[name] for name in ALL_ROLES), *targets.values()]
+        exact = [role["model"] for role in targets.values()] + [model for _, model, _ in routes]
+        return (
+            record["version"] == 1
+            and record["project"] == pid
+            and re.fullmatch("[a-f0-9]{64}", record["rootHash"]) is not None
+            and re.fullmatch(r"\d+(\.\d+)*", record["policy"]) is not None
+            and record.get("profile", PROFILES[0]) in PROFILES
+            and "mode" in held
+            and all(value in ("project", "defaults", "built-in") for value in held["sources"].values())
+            and all(len(role) == len(FIELDS) for role in roles)
+            and all(map(pinned, exact))
+            and choices.keys() == FAMILIES.keys()
+            and all(isinstance(choices[tier], list) for tier in FAMILIES)
+            and all(isinstance(efforts, list) and efforts for _, _, efforts in routes)
+        )
+    except (Issue, AttributeError, KeyError, RecursionError, TypeError, ValueError):
+        return False  # It does not even have the shape of a record.
 
 
 def load_applied(root: Path, pid: str) -> dict | None:

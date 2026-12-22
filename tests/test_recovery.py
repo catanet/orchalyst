@@ -1072,10 +1072,11 @@ class BackupTests(Case):
     def test_restoring_a_1_0_backup_removes_the_newer_record(self):
         source = self.set_up_by_1_0()
         self.assertEqual(core.setup(self.args), 0)
-        self.assertIsNotNone(self.record())
+        record = self.record()
+        self.assertIsNotNone(record)
         self.assertEqual(self.restore(self.newest()), 0)
         self.assertIsNone(self.record())
-        settings.save_applied(core.ROOT, "p", {"version": 1, "project": "p"})
+        settings.save_applied(core.ROOT, "p", record)
         self.assertEqual(self.restore(source, align=False), 0)
         self.assertIsNone(self.record())
 

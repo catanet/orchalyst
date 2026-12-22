@@ -567,7 +567,27 @@ class FileTests(StateTests):
 
 
 class AppliedTests(StateTests):
-    record = {"version": 1, "project": "p", "policy": "1.1", "settings": {}, "choices": {}}
+    record = {
+        "version": 1,
+        "project": "p",
+        "rootHash": "0" * 64,
+        "policy": "1.1",
+        "profile": "adaptive",
+        "settings": settings.as_dict(settings.resolve(EMPTY)),
+        "targets": {
+            "orchestrator": vars(Role("claude-code", "claude-opus-5-5", "xhigh", "bypass-permissions")),
+            "worker": vars(Role("codex", "gpt-6.3-astra", "max", "bypass-permissions")),
+            "reviewer": vars(Role("claude-code", "claude-opus-5-5", "max", "keep")),
+        },
+        "choices": {
+            "complex": [
+                ["codex", "gpt-6.3-astra", ["high", "xhigh", "max"]],
+                ["claude-code", "claude-opus-5-5", ["high"]],
+            ],
+            "standard": [],
+            "mechanical": [["codex", "gpt-6.1-terra", ["low"]]],
+        },
+    }
 
     def setUp(self):
         super().setUp()
@@ -599,14 +619,81 @@ class AppliedTests(StateTests):
                 with self.assertRaisesRegex(files.Issue, "not applied to p"):
                     settings.save_applied(self.root, "p", record)
                 self.assertEqual(settings.load_applied(self.root, "p"), self.record)
-        for text in (json.dumps({**self.record, "project": "q"}), '{"version": 2}', "[]", "null", "{"):
-            with self.subTest(text=text):
+        texts = [json.dumps({**self.record, "project": "q"}), '{"version": 2}', "[]", "null", "{"]
+        # Deep enough to exhaust the checks, not the JSON reader.
+        nested = "[" * 600 + "]" * 600
+        texts.append(json.dumps({**self.record, "settings": {"worker": "deep"}}).replace('"deep"', nested))
+        for text in texts:
+            with self.subTest(text=text[:40]):
                 self.file.write_text(text, encoding="utf-8")
                 with self.assertRaises(files.Issue) as caught:
                     settings.load_applied(self.root, "p")
                 self.assertIn(str(self.file), str(caught.exception))
                 # Setup and restore both read the record, so the advice has to fit either one.
                 self.assertRegex(str(caught.exception), r"\. Remove it, then try again\.$")
+
+    def test_a_value_setup_never_writes_is_refused(self):
+        """A backup holds a record too, and anyone can edit that."""
+        role, targets = self.record["targets"]["worker"], self.record["targets"]
+        roles_only = {k: v for k, v in self.record["settings"].items() if k not in ("mode", "prefer")}
+        changes = [((key,), None) for key in self.record if key != "profile"]
+        changes += [(("settings", key), None) for key in self.record["settings"]]
+        changes += [((part, "worker", key), None) for part in ("settings", "targets") for key in role]
+        changes += [(("choices", tier), None) for tier in self.record["choices"]]
+        changes += [
+            (("rootHash",), "0"),
+            (("policy",), "1.1 or later"),
+            (("profile",), "trusted"),
+            (("settings",), []),
+            (("settings",), roles_only),
+            (("settings", "sources"), []),
+            (("settings", "worker", "approval"), "FORGED"),
+            (("settings", "note"), "FORGED"),
+            (("settings", "sources", "mode"), "FORGED"),
+            (("targets",), []),
+            (("targets", "worker"), "FORGED"),
+            (("targets", "worker", "agent"), "other"),
+            (("targets", "worker", "model"), "astra"),
+            (("targets", "worker", "model"), "claude-opus-5-5"),
+            (("targets", "worker", "model"), "gpt-6.3-astra --force"),
+            (("targets", "worker", "effort"), "extreme"),
+            (("targets", "worker", "approval"), "FORGED"),
+            (("targets", "worker", "note"), "FORGED"),
+            (("targets", "manager"), role),
+            (("targets",), {**targets, "mode": "by-task", "prefer": ""}),
+            (("choices", "any"), []),
+            (("choices", "complex"), {}),
+            (("choices", "complex"), "FORGED"),
+            (("choices", "complex"), [["codex", "gpt-6.3-astra"]]),
+            (("choices", "complex"), [["codex", "gpt-6.3-astra", []]]),
+            (("choices", "complex"), [["codex", "gpt-6.3-astra", ["extreme"]]]),
+            (("choices", "complex"), [["codex", "astra", ["max"]]]),
+            (("choices", "complex"), [["codex", "claude-opus-5-5", ["max"]]]),
+        ]
+        settings.save_applied(self.root, "p", self.record)
+        for path, value in changes:
+            with self.subTest(path=path, value=value):
+                record = copy.deepcopy(self.record)
+                *parents, key = path
+                part = record
+                for name in parents:
+                    part = part[name]
+                if value is None:
+                    del part[key]
+                else:
+                    part[key] = value
+                self.assertFalse(settings.valid_applied(record, "p"))
+                with self.assertRaisesRegex(files.Issue, "not applied to p"):
+                    settings.save_applied(self.root, "p", record)
+        self.assertEqual(settings.load_applied(self.root, "p"), self.record)
+
+    def test_a_record_may_lack_a_role_or_a_route_the_host_does_not_offer(self):
+        record = copy.deepcopy(self.record)
+        del record["targets"]["worker"]
+        record["choices"] = {tier: [] for tier in settings.FAMILIES}
+        record["settings"]["worker"].update(agent="claude-code", model="claude-fable-5-2")
+        settings.save_applied(self.root, "p", record)
+        self.assertEqual(settings.load_applied(self.root, "p"), record)
 
     @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
     def test_a_symbolic_link_is_refused(self):
