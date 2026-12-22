@@ -1079,6 +1079,38 @@ def applied_record(p, s, models, profile):
     }
 
 
+def record_values(record):
+    """What an applied record allows, under the names the preview uses."""
+    values = {}
+    if not record:
+        return values
+    for role in ALL_ROLES:
+        target = record["targets"].get(role, {})
+        values[role] = describe(target.get(key) for key in ("agent", "model", "effort"))
+        values[role + " approval"] = target.get("approval")
+    models = {model for choices in record["choices"].values() for _, model, _ in choices}
+    values["mode"] = record["settings"]["mode"]
+    values["prefer"] = record["settings"]["prefer"]
+    values["worker models"] = ", ".join(sorted(models))
+    values["profile"] = record.get("profile")
+    return {name: value or "unset" for name, value in values.items()}
+
+
+def record_lines(old, new):
+    """What a restore changes in the applied record. Anyone can edit the one in a backup."""
+    if old == new:
+        return []
+    if not new:
+        return ["applied record removed"]
+    before = record_values(old)
+    lines = [
+        f"{name} {before.get(name, 'unset')} -> {value}"
+        for name, value in record_values(new).items()
+        if before.get(name, "unset") != value
+    ]
+    return ["applied record " + line for line in lines or ["updated"]]
+
+
 def override_lines(previous, config, pid):
     """What setup's options change in the project's own settings."""
     if config == previous:
@@ -1200,9 +1232,12 @@ def snapshot(p, new, old_session, desired, keys=MANAGED, applied=None):
     private_dir(directory)
     tag = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     file = directory / (p["id"] + "-" + tag + ".json")
+    root = digest(p["path"])
+    if applied and applied["rootHash"] != root:
+        applied = None  # A record for another folder was never in force here.
     record = {
         "project": p["id"],
-        "rootHash": digest(p["path"]),
+        "rootHash": root,
         "managed": list(keys),
         "before": capture(p["config"], keys),
         "expectedHash": digest(capture(new, keys)),
@@ -1514,7 +1549,10 @@ def valid_backup(record: dict):
         return False
 
     applied = record.get("applied")
-    if applied is not None and not settings.valid_applied(applied, record["project"]):
+    if applied is not None and not (
+        settings.valid_applied(applied, record["project"])
+        and applied["rootHash"] == record["rootHash"]
+    ):
         return False
     before, keys = record.get("before"), backup_keys(record)
     if not isinstance(before, dict) or not isinstance(keys, (list, tuple)):
@@ -1721,7 +1759,9 @@ def run_setup(args):
     if s:
         for line in override_lines(previous, config, pid):
             print_line("  " + line)
-    for line in changes(old, new):
+    # Setup's record follows from its settings, which are shown. A backup brings its own.
+    recorded = [] if s else record_lines(held, applied)
+    for line in changes(old, new) + recorded:
         print_line("  " + line)
     loosened = [role for role in ALL_ROLES if approval(new, role) == BYPASS != approval(old, role)]
     notes = [bypass_note(pid, s, loosened, preview=not args.apply)]
@@ -1743,19 +1783,22 @@ def run_setup(args):
             before = target = None
         else:
             print_line("  idle chat", live["id"], describe(identity(live)), "->", describe(target))
-    signature = digest([pid, s and settings.as_dict(s), old, new, before, target, deferred])
+    signature = digest(
+        [pid, s and settings.as_dict(s), old, new, before, target, deferred, held, applied]
+    )
     if getattr(args, "preview_id", None) and args.preview_id != signature:
         raise Issue("Settings or session changed. Open a new preview.")
     if not args.apply:
         args.preview_id = signature
-    args.changed = old != new or bool(target) or config != previous
+    args.changed = old != new or bool(target or recorded) or config != previous
     if old == new and not target:
         if args.apply:
             save_override()
             if marker and pending and not waiting:
                 remove_pending(marker, pending)
             save_record()
-        print_line("  no settings changes" if config == previous else "  no changes to the project")
+        only_here = config != previous or recorded
+        print_line("  no changes to the project" if only_here else "  no settings changes")
         return int(deferred or (args.apply and waiting))
     if old != new:
         settings_payload(h, p, new)
