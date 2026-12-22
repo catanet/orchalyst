@@ -7,20 +7,63 @@ import sys
 from pathlib import Path
 
 
+# Every config that holds a setting has these sections. An empty one has none.
+SECTIONS = ("agentConfig", "attribution", "containerReap", "trackerIntake")
+# In these, false is a choice of its own. In any other setting it means the same as none.
+NULLABLE = ("autoInjectCI", "autoInjectReview", "terminateOnPrMerge")
+
+
+def kept(key, value):
+    """The daemon stores no empty value, except that a model can be empty on purpose."""
+    if value is False:
+        return key in NULLABLE
+    return value not in (None, "", [], {}) or (key, value) == ("model", "")
+
+
+def prune(value):
+    if isinstance(value, list):
+        return [prune(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    pruned = {key: prune(item) for key, item in value.items()}
+    return {key: item for key, item in pruned.items() if kept(key, item)}
+
+
 def normalize(config):
-    """Store a config the way the daemon does: replaced, with these defaults filled in."""
-    config = dict(config)
+    """Store a config the way the daemon does: without empty values, but with its sections."""
+    config = prune(config)
+    if not config:
+        return {}
+    for section in SECTIONS:
+        config.setdefault(section, {})
     for role in ("worker", "orchestrator"):
-        config[role] = {"agentConfig": {}, **(config.get(role) or {})}
-    config.setdefault("agentConfig", {})
-    config.setdefault("trackerIntake", {})
-    if "reviewers" in config:
-        config["reviewers"] = [{"agentConfig": {}, **r} for r in config["reviewers"]]
-    # Both are omitempty booleans, so the daemon drops a false value.
-    for key in ("autoReview", "workersRequestReview"):
-        if config.get(key) is False:
-            del config[key]
+        config.setdefault(role, {})
+    for spec in (config["worker"], config["orchestrator"], *config.get("reviewers", [])):
+        spec.setdefault("agentConfig", {})
     return config
+
+
+# Some of the agents the daemon knows, and every approval and mode.
+HARNESSES = ("claude-code", "codex", "cursor", "gemini")
+APPROVALS = ("default", "accept-edits", "auto", "bypass-permissions")
+MODES = ("low", "medium", "high", "ultra")
+
+
+def refusal(config):
+    """Why the daemon would not store a config. It takes any model and any effort."""
+    specs = [(f"{role}.", f"{role}.", "agent", config.get(role) or {}) for role in ("worker", "orchestrator")]
+    for i, entry in enumerate(config.get("reviewers") or []):
+        specs.append((f"reviewers[{i}].", f"reviewers[{i}].agentConfig: ", "harness", entry))
+    for name, prefix, key, spec in specs:
+        agent, chosen = spec.get(key, ""), spec.get("agentConfig") or {}
+        approval, mode = chosen.get("permissions", ""), chosen.get("mode", "")
+        if agent not in HARNESSES and (agent or key == "harness"):
+            return f'{name}{key}: unknown harness "{agent}"'
+        if approval and approval not in APPROVALS:
+            return f'{prefix}invalid permissions "{approval}": choose a supported permission mode'
+        if mode and mode not in MODES:
+            return f'{prefix}invalid mode "{mode}": want one of {", ".join(MODES)}'
+    return ""
 
 
 def revise(project):
@@ -71,7 +114,7 @@ elif args[:2] == ["session", "switch"]:
             synced = {**role, "agent": session["harness"]}
             synced["agentConfig"] = {**role.get("agentConfig", {}), "model": session["model"]}
             if synced != role:
-                project["config"]["orchestrator"] = synced
+                project["config"] = normalize({**project["config"], "orchestrator": synced})
                 revise(project)
     session["effort"] = args[args.index("--effort") + 1]
     result = {}
@@ -98,6 +141,9 @@ elif args[0] == "call" and args[2:] == ["--input", "-"]:
         if data.get("baseRevision") != project.get("configRevision"):
             print("The config changed since it was read; read it again and retry "
                   "(PROJECT_CONFIG_CHANGED)", file=sys.stderr)
+            sys.exit(1)
+        if refusal(data["config"]):
+            print(refusal(data["config"]), "(INVALID_PROJECT_CONFIG)", file=sys.stderr)
             sys.exit(1)
         project["config"] = normalize(data["config"])
         revise(project)

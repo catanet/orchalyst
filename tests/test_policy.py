@@ -13,7 +13,11 @@ from unittest.mock import patch
 from tests.helpers import ssh_host, temp_env
 from orchalyst import core as op
 from orchalyst import settings
-from orchalyst.settings import BUILT_IN, Edit, Role
+from orchalyst.settings import Edit, Role
+
+# The built-in settings as the engine gets them, with the source of each value.
+BUILT_IN = settings.resolve({"version": 1, "defaults": {}, "projects": {}})
+HOST = op.Host  # The real class, since some tests replace it.
 
 
 def catalog():
@@ -33,6 +37,20 @@ def catalog():
         )
     }
     return {**newest, **{m["id"]: m for m in newest.values()}}
+
+
+def offered(*families):
+    """What Host.catalog() returns when a host offers only these. An agent without any fails."""
+    host = object.__new__(HOST)
+
+    def call(action, agent, catalogOnly):
+        rows = [m for name, m in catalog().items() if name in families and m["agent"] == agent]
+        if not rows:
+            raise op.Issue("call agent.models: not found (exit 1)")
+        return {"agentId": agent, "models": rows}
+
+    with patch.object(host, "call", side_effect=call):
+        return host.catalog()
 
 
 def configured(mode: Any = "by-task", prefer: Any = "", **roles):
@@ -573,6 +591,32 @@ class CheckTests(unittest.TestCase):
             s=configured(worker={"approval": "keep"}, reviewer={"approval": "auto"}),
         )
 
+    def test_a_bypass_nobody_chose_is_explained_with_the_command_that_leaves_approvals_alone(self):
+        def notes(s):
+            return [note for note in self.report(s)["notes"] if "Bypass" in note]
+
+        def chosen(*roles):
+            layer = {role: {"approval": "bypass-permissions"} for role in roles}
+            return settings.resolve({"version": 1, "defaults": layer, "projects": {}}, "p")
+
+        self.assertEqual(notes(BUILT_IN), [])
+        # A project that 1.0 set up can have modes of its own.
+        for role in ("worker", "orchestrator"):
+            self.config[role]["agentConfig"]["permissions"] = "accept-edits"
+        self.assertFlagged(
+            "orchestrator approval: accept-edits -> bypass-permissions. Review setup.",
+            "worker approval: accept-edits -> bypass-permissions. Review setup.",
+        )
+        start = (
+            "Bypass permissions lets agents act without asking you. It is orchalyst's built-in default. "
+            "To leave approvals as they are: orchalyst config --project p"
+        )
+        self.assertEqual(
+            notes(BUILT_IN), [start + " --worker --approval keep --orchestrator --approval keep"]
+        )
+        self.assertEqual(notes(chosen("worker")), [start + " --orchestrator --approval keep"])
+        self.assertEqual(notes(chosen("worker", "orchestrator")), [])
+
     def test_the_reviewer_entry_is_compared(self):
         self.config["reviewers"] = [{"harness": "codex"}]
         self.assertFlagged("reviewer: codex/unset/unset -> claude-code/claude-opus-5-5/max")
@@ -648,6 +692,9 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(remote["issues"], [])
         for difference in local["issues"]:
             self.assertIn(difference, remote["notes"])
+        # A command here would change this host's settings, not that one's.
+        self.assertIn("orchalyst config", str(local["notes"]))
+        self.assertNotIn("orchalyst config", str(remote["notes"]))
         # What does not depend on the settings is still a flag.
         self.h.p["config"].update(agentRules="", autoReview=True, reviewers=[{}, {}])
         remote = op.inspect_project(self.h, self.h.project("p"), self.m, [self.h.live], BUILT_IN)
@@ -723,6 +770,61 @@ class SavedSettingsTests(unittest.TestCase):
                 self.configure(change)
                 self.assertEqual(notes(), [])
 
+    def test_only_what_the_settings_can_use_is_flagged_as_missing(self):
+        claude, codex = ("opus", "sonnet", "haiku"), "codex: call agent.models: not found (exit 1)"
+        unused = "Unverified families that the settings do not use: "
+        no_codex = [codex + ". The settings do not use it.", unused + "astra, sol, terra"]
+        opus = {"agent": "claude-code", "model": "opus"}
+        astra = {"agent": "codex", "model": "astra"}
+        inherit = "A spawn names no agent."
+        for rules, change, families, flags, notes in (
+            ("", Edit(), claude, [codex, "Unverified families: astra, sol, terra"], []),
+            ("", Edit(roles={"worker": opus}), claude, [codex, "Unverified families: astra, sol, terra"], []),
+            ("", Edit(), (*claude, "astra", "sol"), ["Unverified families: terra"], []),
+            ("", Edit(only="opus"), claude, [], no_codex),
+            ("", Edit(prefer="opus"), claude, [], no_codex),
+            # One role on Codex needs Codex, but only its own model there.
+            ("", Edit(prefer="opus", roles={"reviewer": astra}), (*claude, "astra"), [], [unused + "sol, terra"]),
+            (
+                "", Edit(prefer="opus", roles={"reviewer": astra}), ("opus", "sonnet", "sol"),
+                ["Unverified families: astra, haiku"], [unused + "terra"],
+            ),
+            ("", Edit(only="opus", roles={"reviewer": astra}), claude,
+             [codex, "Unverified families: astra"], [unused + "sol, terra"]),
+            # Workers of an inherit project start with its saved default, never by tier.
+            (inherit, Edit(roles={"worker": opus}), claude, [], no_codex),
+        ):
+            with self.subTest(change=change, families=families, rules=rules):
+                self.configure(Edit(reset=("all",)))
+                self.configure(change)
+                self.h.p["config"]["orchestratorRules"] = rules
+                with patch.object(self.h, "catalog", return_value=offered(*families)):
+                    report = self.report()
+                for lines, expected in ((report["issues"], flags), (report["notes"], notes)):
+                    found = [x for x in lines if x.startswith(("codex: call", "Unverified"))]
+                    self.assertEqual(found, expected)
+
+    def test_a_tier_without_a_choice_matters_only_where_workers_are_picked_by_tier(self):
+        self.configure(Edit(prefer="astra"))
+        with patch.object(self.h, "catalog", return_value=offered("astra", "opus")):
+            missing = "mechanical: no verified choice. Ask before delegating this tier."
+            self.assertIn(missing, self.report()["issues"])
+            self.h.p["config"]["orchestratorRules"] = "A spawn names no agent."
+            self.assertNotIn("no verified choice", str(self.report()["issues"]))
+            self.configure(Edit(by_task=True))
+            self.assertNotIn("fallback", str(self.report()["notes"]))
+
+    def test_check_is_clean_on_a_host_without_an_agent_that_is_never_used(self):
+        self.configure(Edit(only="opus"))
+        models, notes = offered("opus", "sonnet", "haiku")
+        s = settings.resolve(settings.load(op.ROOT), "p")
+        self.h.p["config"] = op.proposed(self.h.project("p"), models, "adaptive", s)
+        self.h.live.update(model="claude-opus-5-5", effort="xhigh")
+        with patch.object(self.h, "catalog", return_value=(models, notes)):
+            lines = self.check().splitlines()
+        self.assertEqual(lines[0], "p [adaptive] OK")
+        self.assertIn("  - codex: call agent.models: not found (exit 1). The settings do not use it.", lines)
+
     def test_a_damaged_file_stops_check_before_it_reads_the_project(self):
         op.ROOT.mkdir()
         (op.ROOT / "config.json").write_text('{"version": 1, "defaults": {"worker": {"efort": "low"}}}')
@@ -752,6 +854,37 @@ class SavedSettingsTests(unittest.TestCase):
             self.h.external = False
             with self.assertRaisesRegex(op.Issue, "config.json"):
                 op.inventory_host(self.h)
+
+
+    def test_inventory_flags_what_a_project_on_this_host_can_use(self):
+        self.configure(Edit(only="opus"), "p")
+        lists = {"projects": [{"id": "p"}]}
+        with (
+            patch.object(self.h, "get", side_effect=lambda *args: lists),
+            patch.object(self.h, "sessions", return_value=[]),
+            patch.object(self.h, "catalog", return_value=offered("opus", "sonnet", "haiku")),
+        ):
+            missing = offered("opus", "sonnet", "haiku")[1]
+            row = op.inventory_host(self.h)
+            self.assertEqual(row["warnings"], [])
+            self.assertEqual(len(row["notes"]), 2)
+            self.h.external = True  # What is used there depends on that host's own settings.
+            row = op.inventory_host(self.h)
+            self.assertEqual((row["warnings"], row["notes"]), (missing, []))
+            self.h.external = False
+            lists["projects"].append({"id": "q"})
+            row = op.inventory_host(self.h)
+            self.assertEqual((row["warnings"], row["notes"]), (missing, []))
+
+    def test_inventory_prints_a_host_note_without_failing(self):
+        clean = {"project": "p", "profile": "adaptive", "issues": [], "notes": []}
+        row = {"host": "local", "projects": [clean], "warnings": [], "notes": ["Codex is missing."]}
+        args = Namespace(json=False)
+        with patch.object(op, "inventory_rows", return_value=[row]), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(op.inventory(args), 0)
+        self.assertEqual(
+            out.getvalue().splitlines(), ["local (1 projects)", "  - Codex is missing.", "p [adaptive] OK"]
+        )
 
 
 class ProposalTests(unittest.TestCase):

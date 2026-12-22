@@ -28,6 +28,8 @@ END = "<!-- orchalyst:end -->"
 LEGACY_START = "<!-- orch-policy:begin -->"
 LEGACY_END = "<!-- orch-policy:end -->"
 ROLES = ("orchestrator", "worker")
+BYPASS = "bypass-permissions"
+SEVERAL_REVIEWERS = "More than one reviewer. Setup leaves that list alone. Keep one to manage it."
 
 
 class ChatBusy(Issue):
@@ -326,6 +328,34 @@ def targets(models, s: Settings) -> dict[str, Role]:
     return result
 
 
+def usable(s, profile):
+    """The agents and model families that these settings can start. Inherit projects have no tiers."""
+    roles = [getattr(s, name) for name in ALL_ROLES]
+    families = {settings.family(role.model) for role in roles}
+    if s.mode == "by-task" and profile != "inherit":
+        families.update(LINES.get(s.prefer, AGENTS))
+    return {*families, *(role.agent for role in roles), *(AGENTS[f] for f in families if f)}
+
+
+def gaps(models, notes, used):
+    """Split what Host.catalog() could not find: flags for what is used, and notes for the rest."""
+    missing = AGENTS.keys() - models.keys()
+    flags, unused = [], []
+    for note in notes:
+        agent = note.partition(":")[0]
+        if agent in used:
+            flags.append(note)
+        elif agent in AGENTS.values():
+            unused.append(note + ". The settings do not use it.")
+    for lines, label, families in (
+        (flags, "Unverified families: ", missing & used),
+        (unused, "Unverified families that the settings do not use: ", missing - used),
+    ):
+        if families:
+            lines.append(label + ", ".join(sorted(families)))
+    return flags, unused
+
+
 def unavailable(s, name):
     """Say which model and effort a role without a target asked for."""
     role = getattr(s, name)
@@ -580,9 +610,10 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
     if mode == "inherit":
         notes.append("Project restricts model overrides. Inherit role defaults on spawn.")
     expected = targets(models, s)
+    unchosen = []  # Roles that setup would turn to Bypass although nobody asked for it.
     for role in ALL_ROLES:
         if role == "reviewer" and len(c.get("reviewers") or []) > 1:
-            issues.append("More than one reviewer. Setup leaves that list alone. Keep one to manage it.")
+            issues.append(SEVERAL_REVIEWERS)
             continue
         if role not in expected:
             differences.append(unavailable(s, role) + ". Review the catalog or the settings.")
@@ -595,6 +626,10 @@ def inspect_project(h, p, models, sessions, s, worker=None, tier=None, requested
         mine, theirs = expected[role].approval, approval(c, role)
         if mine not in ("keep", theirs):
             differences.append(f"{role} approval: {theirs or 'unset'} -> {mine}. Review setup.")
+            if mine == BYPASS and s.sources[role + ".approval"] == "built-in":
+                unchosen.append(role)
+    if unchosen and not h.external:
+        notes.append(bypass_note(pid, s, unchosen, preview=True))
     old = c.get("orchestratorRules", "")
     if LEGACY_START in old:
         issues.append("Previous policy detected. Install orchalyst here and preview setup.")
@@ -694,15 +729,18 @@ def check(args):
     h = Host()
     s = settings.resolve(settings.load(ROOT), args.project)
     p = h.project(args.project)
-    models, warnings = h.catalog()
+    models, missing = h.catalog()
     ss = h.sessions(args.project)
     result = inspect_project(h, p, models, ss, s, args.worker, args.tier, args.requested_model)
     if not args.worker:
         include_reviews(result, h, ss, args.reviews)
-    result["issues"].extend(warnings)
+    flags, unused = gaps(models, missing, usable(s, result["profile"]))
+    result["issues"].extend(flags)
+    result["notes"].extend(unused)
     selections = {tier: routes(models, tier, s) for tier in FAMILIES}
     result["choices"] = selections
-    for tier, options in selections.items():
+    # An inherit project starts its saved default, whatever the tier.
+    for tier, options in selections.items() if result["profile"] != "inherit" else ():
         if not options:
             result["issues"].append(f"{tier}: no verified choice. Ask before delegating this tier.")
         elif len(options) == 1 and s.mode == "by-task" and not s.prefer:
@@ -779,18 +817,22 @@ def inventory_host(h, history=False):
     # This file covers this host's projects. The others are compared with the built-in defaults.
     config = {"defaults": {}, "projects": {}} if h.external else settings.load(ROOT)
     projects = h.get("project", "ls", "--json")["projects"] or []
-    out = {"host": h.name, "projects": [], "warnings": []}
+    out = {"host": h.name, "projects": [], "warnings": [], "notes": []}
     if not projects:
         return out
-    models, notes = h.catalog()
-    out["warnings"].extend(notes)
+    models, missing = h.catalog()
+    # Another host's own settings could use anything.
+    used = {*AGENTS, *AGENTS.values()} if h.external else set()
     ss = h.sessions()
     out["catalog"] = {family: models[family]["id"] for family in AGENTS if family in models}
     for entry in projects:
         pid = entry["id"]
         try:
             p = h.project(pid)
-            result = inspect_project(h, p, models, ss, settings.resolve(config, pid))
+            own = settings.resolve(config, pid)
+            result = inspect_project(h, p, models, ss, own)
+            if not h.external:
+                used |= usable(own, result["profile"])
             result["defaults"] = {r: saved(p["config"], r) for r in ROLES}
             result["active_workers"] = sum(
                 1 for s in ss if s.get("projectId") == pid and s.get("role") == "worker"
@@ -802,6 +844,8 @@ def inventory_host(h, history=False):
             if "GRANT_REFUSED" in str(e):
                 raise
             out["warnings"].append(f"{pid}: {e}")
+    flags, out["notes"] = gaps(models, missing, used)
+    out["warnings"][:0] = flags
     return out
 
 
@@ -890,6 +934,8 @@ def inventory(args):
             )
             for msg in row["warnings"]:
                 print_line("  ! " + msg)
+            for msg in row.get("notes", []):
+                print_line("  - " + msg)
             for item in row["projects"]:
                 show_check(item)
     return int(any(r["warnings"] or any(p["issues"] for p in r["projects"]) for r in rows))
@@ -951,6 +997,21 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
 
 
+def compact(value):
+    """A config without its empty sections. Orchestrator adds and drops those by itself."""
+    if isinstance(value, list):
+        return [compact(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    kept = {k: compact(v) for k, v in value.items()}
+    return {k: v for k, v in kept.items() if v != {}}
+
+
+def same(a, b):
+    """Whether two configs hold the same settings."""
+    return compact(a) == compact(b)
+
+
 def changes(old, new):
     """The preview's lines. An approval has its own, so a looser one does not go unnoticed."""
     result = []
@@ -970,13 +1031,14 @@ def changes(old, new):
     return result
 
 
-def applied_record(p, s, models):
+def applied_record(p, s, models, profile):
     """The settings an apply puts in force, with the exact models they stood for at the time."""
     return {
         "version": 1,
         "project": p["id"],
         "rootHash": digest(p.get("path")),
         "policy": POLICY_VERSION,
+        "profile": profile,
         "settings": settings.as_dict(s),
         "targets": {name: asdict(role) for name, role in targets(models, s).items()},
         "choices": {tier: [list(x) for x in routes(models, tier, s)] for tier in FAMILIES},
@@ -992,21 +1054,28 @@ def override_lines(previous, config, pid):
     return ["override " + line for line in lines]
 
 
-def bypass_note(pid, s, old, new):
-    """Say what a change to Bypass means, whether it is the built-in default, and how to change it."""
-    bypass = "bypass-permissions"
-    # The worker comes first, as in the command the README gives.
-    order = ("worker", "orchestrator", "reviewer")
-    roles = [role for role in order if approval(new, role) == bypass != approval(old, role)]
+def bypass_note(pid, s, roles, preview):
+    """Say what a change to Bypass means for these roles, where it comes from and what to do."""
     if not roles:
         return ""
-    built_in = any(s.sources[role + ".approval"] == "built-in" for role in roles)
+    built_in = s and any(s.sources[role + ".approval"] == "built-in" for role in roles)
+    # `keep` helps only before settings are applied. A restore does not use them.
+    keep = s and preview
+    # A project's own value beats the defaults, so only naming the project always works.
+    # The worker comes first, as in the command the README gives.
+    command = f"orchalyst config --project {pid}" + "".join(
+        f" --{role} --approval {'keep' if keep else 'default'}"
+        for role in ("worker", "orchestrator", "reviewer")
+        if role in roles
+    )
     return (
         "Bypass permissions lets agents act without asking you. "
         + ("It is orchalyst's built-in default. " if built_in else "")
-        # A project's own value beats the defaults, so only naming the project always works.
-        + f"To change it: orchalyst config --project {pid}"
-        + "".join(f" --{role} --approval default" for role in roles)
+        + (
+            f"To leave approvals as they are: {command}"
+            if keep
+            else f"To change it: {command}, then run setup again."
+        )
     )
 
 
@@ -1068,7 +1137,7 @@ def write_config(h, p, new):
             actual = h.project(p["id"])["config"]
         except (Issue, OSError, subprocess.TimeoutExpired):
             raise Issue(f"{reason}. Cannot verify whether settings were written.") from None
-        if actual == new:
+        if same(actual, new):
             status = "settings written"
         elif actual == current["config"]:
             status = "settings not written"
@@ -1076,8 +1145,8 @@ def write_config(h, p, new):
             status = "settings not written as requested. Inspect the readback and backup"
         raise Issue(f"{reason}. Project {status}.") from None
     actual = h.project(p["id"])["config"]
-    if actual != new:
-        diff = sorted(k for k in set(actual) | set(new) if actual.get(k) != new.get(k))
+    if not same(actual, new):
+        diff = sorted(k for k in set(actual) | set(new) if not same(actual.get(k, {}), new.get(k, {})))
         raise Issue("Readback mismatch. Inspect backup before retry: " + ",".join(diff))
 
 
@@ -1496,11 +1565,15 @@ def restore_plan(p, live, args, pending_sync=None):
         elif args.align_idle:
             raise Issue("Chat has since changed. Review before restoring.")
 
-    # Compare before directly. Legacy originalHash includes unrelated fields.
-    if digest(managed) != record["expectedHash"] and managed != before and not synced:
+    # Compare before directly. Legacy originalHash includes unrelated fields. The expected hash
+    # covers the fields as submitted, which can lack the empty sections the daemon shows.
+    expected = record["expectedHash"] in (digest(managed), digest(compact(managed)))
+    if not expected and not same(managed, before) and not synced:
         raise Issue("Managed fields changed since backup. Review the differences manually.")
     new = {k: v for k, v in old.items() if k not in keys}
     new.update(before)
+    if same(old, new):
+        new = old  # Already restored, so there is nothing to submit.
     # 1.0 kept no record of what it applied, so none was in force when it made this backup.
     return new, target, same_chat and args.align_idle, keys, record.get("applied")
 
@@ -1574,7 +1647,7 @@ def run_setup(args):
         for msg in warnings + reasons:
             print_line("  note:", msg)
         new = proposed(p, models, mode, s)
-        applied = applied_record(p, s, models)
+        applied = applied_record(p, s, models, mode)
         if live and args.align_idle:
             goal = selection(targets(models, s)["orchestrator"])
             goal = match_alias(models, s, goal, identity(live)[:2])
@@ -1616,10 +1689,15 @@ def run_setup(args):
             print_line("  " + line)
     for line in changes(old, new):
         print_line("  " + line)
-    note = "Restore never changes config.json, so check can flag this project against your settings."
-    if s:
-        note = bypass_note(pid, s, old, new)
-    if note:
+    loosened = [role for role in ALL_ROLES if approval(new, role) == BYPASS != approval(old, role)]
+    notes = [bypass_note(pid, s, loosened, preview=not args.apply)]
+    if s and len(old.get("reviewers") or []) > 1:
+        notes.append(SEVERAL_REVIEWERS)
+    if not s:
+        notes.append(
+            "Restore never changes config.json, so check can flag this project against your settings."
+        )
+    for note in filter(None, notes):
         print_line("  note:", note)
     deferred = False
     if target:
@@ -1693,10 +1771,10 @@ def run_setup(args):
             return 1
         if switch_first:
             p = h.project(pid)
-            if p["config"] not in (synced_defaults(old, target), old):
+            if not any(same(p["config"], c) for c in (synced_defaults(old, target), old)):
                 raise Issue("Concurrent edit after chat change. No further settings written.")
             write_config(h, p, new)
-    if h.project(pid)["config"] != new:
+    if not same(h.project(pid)["config"], new):
         raise Issue("Final settings check failed.")
     if waiting:
         print_line("  Project settings saved and checked. The pending switch record is unresolved.")
