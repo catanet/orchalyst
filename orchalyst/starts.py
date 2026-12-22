@@ -123,27 +123,35 @@ _CURRENT = {"project": "\0AO_PROJECT_ID\0", "session": "\0AO_SESSION_ID\0"}
 # Programs that only take text, or that run it on another machine.
 _TEXT = {"awk", "cat", "echo", "egrep", "fgrep", "gh", "git", "grep", "man", "printf", "rg", "sed"}
 _TEXT |= {"case", "for", "select", "set", "ssh", "tee", "type", "which"}
-# Programs that run the command after them: the letters of their options that take a value, and
-# how many arguments of their own come first.
+# Programs that run the command after them: the letters and long names of their options that have a
+# value in the next word, and how many arguments of their own come first.
 _RUNNERS = {
-    **dict.fromkeys(("command", "nohup", "script", "setsid", "trap"), ("", 0)),
-    "env": ("Cu", 0),
-    "exec": ("a", 0),
-    "flock": ("Ew", 1),
-    "nice": ("n", 0),
-    "stdbuf": ("eio", 0),
-    "su": ("Ggsw", 1),
-    "sudo": ("CDRTUghprtu", 0),
-    "time": ("fo", 0),
-    "timeout": ("ks", 1),
-    "watch": ("n", 0),
-    "xargs": ("EILPadns", 0),
+    **dict.fromkeys(("command", "nohup", "setsid", "trap"), ("", "", 0)),
+    "env": ("Cu", "chdir unset", 0),
+    "exec": ("a", "", 0),
+    "flock": ("Ew", "conflict-exit-code timeout", 1),
+    "nice": ("n", "adjustment", 0),
+    "script": (
+        "BEIOTmo",
+        "echo log-in log-io log-out log-timing logging-format output-limit",
+        1,
+    ),
+    "stdbuf": ("eio", "error input output", 0),
+    "su": ("Ggsw", "group shell supp-group whitelist-environment", 1),
+    "sudo": (
+        "CDRTUghprtu",
+        "chdir chroot close-from command-timeout group host other-user prompt role type user",
+        0,
+    ),
+    "time": ("fo", "format output", 0),
+    "timeout": ("ks", "kill-after signal", 1),
+    "watch": ("nq", "equexit interval", 0),
+    "xargs": (
+        "EILPadns",
+        "arg-file delimiter max-args max-chars max-procs process-slot-var",
+        0,
+    ),
 }
-# The long names of these options.
-_VALUED = {"adjustment", "arg-file", "chdir", "conflict-exit-code", "delimiter", "error", "format"}
-_VALUED |= {"group", "host", "input", "interval", "kill-after", "max-args", "max-chars"}
-_VALUED |= {"max-lines", "max-procs", "output", "prompt", "shell", "signal", "timeout", "unset"}
-_VALUED |= {"user"}
 # The runners that take a script as one word, which may begin with an assignment.
 _SCRIPT_RUNNERS = {"flock", "script", "su", "trap", "watch"}
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc", "time"}
@@ -212,9 +220,8 @@ class _Reader:
             clear = False
         if clear and self.left >= 0:
             return starts
-        for mention in _MENTION.finditer(text):
-            words = mention[1].replace("\\\n", " ").split()
-            starts += self.ao(_Command(["ao", *words]), 0)
+        for words in {mention[1]: None for mention in _MENTION.finditer(text)}:
+            starts += self.ao(_Command(["ao", *words.replace("\\\n", " ").split()]), 0)
         return _one_per_kind(starts)
 
     def starts(self, commands: "list[_Command]", tail: "_Command | None") -> list[Start]:
@@ -285,9 +292,13 @@ class _Reader:
         """The starts that one command makes, whatever runs it."""
         words = [] if command.array else command.words
         held: list[int] = []  # where a variable may hold the program
-        runner, letters, own = "", "", 0  # how many of its own arguments are still to come
+        runner, own = "", 0  # how many of its own arguments are still to come
+        value = False  # whether a word belongs to the option before it
         for at, word in enumerate(words):
-            if word.startswith("-") or runner and _takes_next(words[at - 1], letters):
+            if (value or own > 0) and _MARK.search(word):
+                held.append(at)  # its text may go on with the program
+            if value or word.startswith("-"):
+                value = not value and _takes_next(runner, word)
                 continue
             program = _program(word)
             if runner and re.search(r"\s", word) and (program or runner in _SCRIPT_RUNNERS):
@@ -307,7 +318,7 @@ class _Reader:
             if own < 0:  # a program that is not known took over
                 continue
             if program in _RUNNERS:
-                runner, (letters, own) = program, _RUNNERS[program]
+                runner, own = program, _RUNNERS[program][2]
             elif not program or program in _KEYWORDS:
                 continue
             elif _MARK.fullmatch(program):
@@ -383,10 +394,11 @@ def _program(word: str) -> str:
     return word.replace("\\", "/").rpartition("/")[2].removesuffix(".exe")
 
 
-def _takes_next(option: str, letters: str) -> bool:
+def _takes_next(runner: str, option: str) -> bool:
     """Whether an option of a runner has its value in the next word."""
+    letters, names, _ = _RUNNERS.get(runner, ("", "", 0))
     if option.startswith("--"):
-        return option[2:] in _VALUED
+        return option[2:] in names.split()
     return bool(letters and re.fullmatch(f"-[^{letters}]*[{letters}]", option))
 
 
@@ -615,7 +627,7 @@ class _Shell:
             self.heredocs.append((command, self.text[start : self.at], operator == "<<-"))
         elif operator in ("<", "<<<"):
             command.stdin = target if operator == "<<<" else _HIDDEN
-        elif redirection[0][0] in "&1>":
+        elif re.match("[1&]?>", redirection[0]) and (operator, target) != (">&", "1"):
             command.redirected = True
 
     def substitution(self) -> list[_Command]:
