@@ -161,11 +161,13 @@ Before it restores, orchalyst checks that the file is not a symbolic link, sits 
 | Reviewer (`--reviewer`) | Claude Code | Newest Opus | Max | Left alone (`keep`) |
 
 > [!WARNING]
-> **Setup turns on Bypass permissions by default.** Coordinator and worker sessions that start afterward run commands and change files as your user, without their normal approval prompts. To leave each agent on its own permission settings instead, run this before setup:
+> **Setup turns on Bypass permissions by default.** Coordinator and worker sessions that start afterward run commands and change files as your user, without their normal approval prompts. To leave each project's approval modes as they are, run this before setup:
 >
 > ```sh
-> orchalyst config --worker --approval default --orchestrator --approval default
+> orchalyst config --worker --approval keep --orchestrator --approval keep
 > ```
+>
+> `default` in place of `keep` returns each agent to its own permission settings. It replaces a mode such as `accept-edits`, and turns Bypass permissions off where a project already has it.
 
 ```sh
 orchalyst config                                      # show every value and which ones you set
@@ -182,7 +184,7 @@ orchalyst setup PROJECT --only opus                   # preview the change; --ap
 - **Saving.** `config` saves at once and changes no project. It prints each change as `old -> new`, then names the enrolled projects that no longer match, so you can run setup for them; with `--json` it prints only the new settings. `setup` takes the same options and saves them, for its project only, with `--apply`.
 - **Fields.** Name a role, then its `--agent` (`claude-code` or `codex`), `--model`, `--effort` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`) or `--approval`; one command can set several roles. A field you leave out keeps its value, except that a new agent brings its main family, Opus or Astra, and a new model brings its agent. `--reset` after a role drops what you set for it, and after `--worker` also `--only` or `--prefer`. Without a role it drops everything you set for that project, or your defaults for every project.
 - **Models.** A family (`opus`, `sonnet`, `haiku`, `astra`, `sol` or `terra`) follows its newest version. An exact ID, such as `claude-opus-X-Y`, pins that version, which then stands for its family across the project. An ID outside these families needs its `--agent` too.
-- **Approval.** `default`, `accept-edits`, `auto` and `bypass-permissions` (or `bypass`) are Orchestrator's own modes. `keep` leaves the project's mode alone.
+- **Approval.** `default`, `accept-edits`, `auto` and `bypass-permissions` (or `bypass`) are Orchestrator's own modes. `keep` leaves the project's mode alone. The reviewer's mode is saved only in the project's reviewer setting, for a native review you start yourself; a private review worker uses the worker's mode.
 - **Instruction files.** Outside a relay project, the managed instructions say that these settings win over `CLAUDE.md`, `AGENTS.md` and other project files on agent, model, effort and approval. Those files still rule on everything else.
 
 ## Model routing
@@ -209,7 +211,7 @@ Outside a relay project, the coordinator instructions ask it to split substantia
 
 Orchestrator's built-in reviewer can post on the PR. Setup turns off both native review triggers in the project settings (`autoReview` and `workersRequestReview`, which Orchestrator's project settings label **Auto review PRs** and **Workers request a built-in review**). Outside a relay project, the managed instructions ask the coordinator to give a review to an independent worker for read-only inspection; a relay coordinator launches no review and passes private verdicts on through its parent. Every worker's instructions ask it to report the reviewed head, the verdict, the findings and the limits privately to its coordinator.
 
-In an `adaptive` project, the instructions ask for your reviewer [setting](#settings) and a worker name that starts with `Review:`, and a worker check passes that pair at any tier. In an `inherit` project, the saved worker default is the only worker allowed, for reviews too. Setup also saves the reviewer setting in the project, for a native review you start yourself. Orchestrator runs only the first reviewer a project lists, so `check` flags a longer list and setup leaves it alone.
+In an `adaptive` project, the instructions ask for your reviewer [setting](#settings) and a worker name that starts with `Review:`, and a worker check passes that pair at any tier except `--tier default`, which compares the saved worker default. In an `inherit` project, the saved worker default is the only worker allowed, for reviews too. Setup also saves the reviewer setting in the project, for a native review you start yourself. Orchestrator runs only the first reviewer a project lists, so `check` flags a longer list and setup leaves it alone.
 
 `check` reads native reviews only for running workers with a PR attached, and by default skips a worker whose PRs are all merged or closed. For each included worker and PR, orchalyst flags a queued, pending, launching, running or canceling status on either the review entry or its latest run. With `--reviews` it also shows nonpending latest runs, such as a completed or failed one; an earlier run behind a pending one is not shown, and the same PR can appear under more than one worker. `inventory` reads reviews only with `--reviews`, and a worker check (`--worker`) never does, so run `check PROJECT --reviews` on its own.
 

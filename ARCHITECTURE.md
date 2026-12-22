@@ -112,7 +112,7 @@ Each check builds one report from separate reads of the project, the catalog and
 
 `merged()` replaces exactly one complete block in place, or appends one when there is none, and keeps the text around it. A block from the `orch-policy` generation is recognized and replaced the same way. Two blocks, a lone marker or a mix of generations stop the operation, since the right edit cannot be known.
 
-The policy version, `POLICY_VERSION` (now `1.1`), is separate from the application version in `orchalyst/__init__.py`. It changes only when the rules change, so an application update does not make existing enrollments look stale. The coordinator block also follows the settings, so changing those makes `check` report that the managed rules differ until setup runs again.
+The policy version, `POLICY_VERSION` (now `1.1`), is separate from the application version in `orchalyst/__init__.py`. It changes only when the rules change, so an application update does not make existing enrollments look stale. The coordinator block also names the configured agents, models and efforts and how workers are picked, so changing one of those makes `check` report that the managed rules differ until setup runs again. It names no approval mode, so `check` reports a changed one only on a line of its own.
 
 ## Setup and restore
 
