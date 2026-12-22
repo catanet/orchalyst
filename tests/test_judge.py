@@ -359,7 +359,7 @@ class JudgeTests(unittest.TestCase):
             ("ao session fork $ID", "session"),
             ("ao subagent start Look --session $ID --agent codex", "session"),
             ("ao subagent start Look $OPTIONS", "command"),
-            ('ao spawn --host "$HOST"', "host"),  # An empty one would be this machine.
+            ('ao spawn --host "$HOST"', "host"),  # It may name this machine.
             ('ao spawn --host "demo$X"', "host"),
             ("ao session switch p-7 codex --host $HOST", "host"),
             ("ao session fork p-7 --host $HOST", "host"),

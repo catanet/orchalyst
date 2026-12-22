@@ -1,16 +1,19 @@
 """Say which sessions a shell command or a tool call would start, switch or fork.
 
-The text is only read: never run, expanded or judged. A value that only the shell can fill
-in, such as "$MODEL", is listed in `unreadable` and keeps its readable beginning. The whole
-"command" is unreadable when its options are not written out, or when the text around it
-cannot be followed. Starts made by other programs, by script files or over ssh are not seen.
+The text is only read, never run or judged. A value that only the shell can fill in, such as
+"$MODEL", is listed in `unreadable` and keeps its readable beginning. The whole "command" is
+unreadable when a variable holds a part of it, or when the text around it cannot be followed.
+Starts made by other programs, by script files or over ssh are not seen.
 """
 
 import json
 import re
-from collections.abc import Iterator
+import shlex
+from collections import defaultdict
+from collections.abc import Container, Iterator
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import dropwhile, takewhile
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,7 @@ class Start:
     name: str = ""
     host: str = ""
     unreadable: tuple[str, ...] = ()  # fields whose value is not written out
+    standalone: bool = False  # a worker that belongs to no project
 
 
 _FIELDS = ("project", "session", "agent", "model", "effort", "approval", "name", "host")
@@ -60,6 +64,7 @@ _OPTIONS = {
     **dict.fromkeys(("org", "output", "prompt", "timeout", "tracker-provider"), ""),
 }
 _SHORT = {"h": "help", "m": "message", "p": "project"}
+_ON = {"1", "t", "T", "true", "True", "TRUE"}  # the values that turn a switch on
 
 _TOOLS = {
     "session_spawn": "worker",
@@ -77,6 +82,7 @@ _ACTIONS = {
     "session.restore": "restore",
     "session.fork": "fork",
 }
+_FIRST_WORDS = {words.split()[0] for words in _COMMANDS}
 # The input of tools and actions, and the field each key fills.
 _KEYS = {
     "id": "project",
@@ -95,189 +101,328 @@ _KEYS = {
     "kind": "kind",
 }
 
-# What the shell fills in stands between two NUL characters, which no command can hold:
-# the name of a variable, "@" where any number of words can follow, or nothing.
+# What the shell fills in stands between two NUL characters, which no command can hold: the
+# name of a variable or nothing, after an "@" where any number of words can follow.
 _HIDDEN = "\0\0"
 _HIDDEN_WORDS = "\0@\0"
-_ONLY_HIDDEN = re.compile("\0[^\0]*\0")
+_MARK = re.compile("\0([^\0]*)\0")
 _CURRENT = {"project": "\0AO_PROJECT_ID\0", "session": "\0AO_SESSION_ID\0"}
 
-# Programs that run the command after them: the letters of their options that take a value,
-# and how many arguments of their own come first.
-_WRAPPERS = {
-    "command": ("", 0),
-    "env": ("Cu", 0),
-    "exec": ("a", 0),
-    "flock": ("Ew", 1),
-    "function": ("", 1),
-    "nice": ("n", 0),
-    "nohup": ("", 0),
-    "setsid": ("", 0),
-    "stdbuf": ("eio", 0),
-    "sudo": ("gu", 0),
-    "time": ("fo", 0),
-    "timeout": ("ks", 1),
-    "xargs": ("EILPadns", 0),
+# Programs that only take text, or that run it on another machine.
+_TEXT = {"awk", "cat", "echo", "egrep", "fgrep", "gh", "git", "grep", "man", "printf", "rg", "sed"}
+_TEXT |= {"case", "for", "select", "set", "ssh", "tee", "type", "which"}
+# Programs that run the command after them, and how many arguments of their own come first.
+_RUNNERS = {
+    **dict.fromkeys(("command", "env", "exec", "nice", "nohup", "script", "setsid", "stdbuf"), 0),
+    **dict.fromkeys(("sudo", "time", "trap", "watch", "xargs"), 0),
+    **dict.fromkeys(("flock", "su", "timeout"), 1),
 }
+# Those that take a script as one word, which may begin with an assignment.
+_SCRIPT_RUNNERS = {"flock", "script", "su", "trap", "watch"}
 _KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "coproc", "time"}
 _SHELLS = {"bash", "dash", "ksh", "sh", "zsh"}
+_STARTERS = _SHELLS | {"ao", "eval"}
+_SHELL_VALUE = re.compile(r"[-+]\w*[oO]|--(?:rcfile|init-file)")
 
-_ASSIGNMENT = re.compile(r"\w+\+?=")
+_ASSIGNMENT = re.compile(r"(\w+)(?:\[[^]]*\])?\+?=")
+_MARKER = re.compile(r" (?:-\w*I ?|-i|--replace=?)(\S*)")
 _GAP = re.compile(r"(?:[ \t]|\\\n|#.*)*")
-_REDIRECTION = re.compile(r"(?:\d+|&)?(<<<|<<-?|[<>]&|<>|>>|>\||[<>](?!\())")
+_REDIRECTION = re.compile(r"(?:\d+|&|\{\w+\})?(<<<|<<-?|[<>]&|<>|>>|>\||[<>](?!\())")
 _WORD_END = " \t\n;&|()<>"
 _PLAIN = re.compile(r"""[^\s\\'"$`;&|()<>}]+""")
 _SINGLE_QUOTED = re.compile(r"'([^']*)'")
 _ESCAPED = re.compile(r"\$'([^'\\]*(?:\\.[^'\\]*)*)'", re.S)
 _BACKTICKS = re.compile(r"`([^`\\]*(?:\\.[^`\\]*)*)`", re.S)
 _VARIABLE = re.compile(r"\$(\w+|[@*#?!$-])", re.A)
-_LIST = re.compile(r"!?(?:[@*]|\w+\[[@*]\])")
+_LIST = re.compile(r"(!?)(?:[@*]|(\w+)\[[@*]\])")
+_ITEM = re.compile(r"(\w+)(?:\[[^]]*\])?")
+_JSON_PART = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|\0[^\0]*\0', re.S)
 _MENTION = re.compile(r"""(?<![\w.-])ao(?:\.exe)?['"]?(?=((?:(?:[ \t]|\\\n)+[\w.-]+){1,2}))""")
 
 
 def read_command(text: str) -> list[Start]:
     """The starts in a shell command, in the order the text gives them."""
-    return _read_script(text.replace("\0", ""))
+    return _Reader(len(text)).script(text.replace("\0", ""))
 
 
-def read_tool(name: str, data: dict) -> list[Start]:
+def read_tool(name: str, data: object) -> list[Start]:
     """The start that a call of one of Orchestrator's MCP tools makes, if any."""
     server, _, tool = name.rpartition("__")
     if server not in ("mcp__ao", "mcp__orchestrator"):
         return []
     kind = _TOOLS.get(tool, "")
     if tool == "call":
-        kind, data = _ACTIONS.get(str(data.get("action")), ""), data.get("input") or {}
+        call = data if isinstance(data, dict) else {}
+        kind, data = _ACTIONS.get(str(call.get("action")), ""), call.get("input") or {}
     values = _read_input(data)
-    start = _start(kind, values or {}, unclear=values is None)
-    return [start] if start else []
+    return _start(kind, values or {}, unclear=values is None)
 
 
-def _read_script(text: str) -> list[Start]:
-    commands: list[_Command] = []
-    try:
-        _Shell(text, commands).commands()
-        return [start for command in commands for start in _read_shell_command(command)]
-    except (_Unclear, RecursionError):
-        for mention in _MENTION.finditer(text):
+class _Reader:
+    """Find the starts in shell text, in the scripts that it runs and in its variables."""
+
+    def __init__(self, size: int) -> None:
+        self.left = 2 * size + 1_000_000  # how many characters it may still read
+        self.functions: set[str] = set()
+        # The texts that a variable gets. "@x" is the whole array x, "@" are all arguments.
+        self.given: defaultdict[str, dict[str, None]] = defaultdict(dict)
+
+    def script(self, text: str, tail: "_Command | None" = None) -> list[Start]:
+        """The starts in a script, whose last command goes on with `tail`."""
+        commands: list[_Command] = []
+        starts: list[Start] = []
+        clear = False
+        self.left -= len(text) + 100
+        try:
+            if self.left >= 0:
+                _Shell(text, commands).commands()
+                clear = True
+        except (_Unclear, RecursionError):
+            pass  # the shell still runs what stands before that place
+        try:
+            starts = self.starts(commands, tail)
+        except RecursionError:
+            clear = False
+        if clear:
+            return starts
+        for mention in _MENTION.finditer("" if starts else text):
             words = mention[1].replace("\\\n", " ").split()
-            if start := _read_ao(words, _Command([])):
-                return [Start(start.kind, unreadable=("command",))]
+            if starts := self.ao(_Command(["ao", *words]), 0):
+                break
+        return [Start(start.kind, unreadable=("command",)) for start in starts[:1]]
+
+    def starts(self, commands: "list[_Command]", tail: "_Command | None") -> list[Start]:
+        if tail:
+            last = commands.pop() if commands else _Command([])
+            tail.words[:0] = last.words
+            tail.stdin = last.stdin if tail.stdin is None else tail.stdin
+            tail.source = last.source or tail.source
+            commands.append(tail)
+        for command in commands:
+            if command.words[:1] == ["function"]:
+                self.functions.update(command.words[1:2])
+        for command in commands:
+            self.learn(command)
+        return [start for command in commands for start in self.command(command)]
+
+    def learn(self, command: "_Command") -> None:
+        """Note what a command gives to variables, arrays, aliases and functions."""
+        words = list(dropwhile(_KEYWORDS.__contains__, command.words))
+        if command.array:
+            self.given[command.array].update(dict.fromkeys(command.words))
+            self.given["@" + command.array][shlex.join(command.words)] = None
+        elif words[:1] == ["for"] and words[2:3] == ["in"]:
+            for word in words[3:]:  # of a whole array, the variable gets one item at a time
+                self.given[words[1]][word.replace("\0@", "\0")] = None
+        elif words[:2] == ["set", "--"]:
+            self.call(words[2:])
+        else:
+            kind = "alias " if words[:1] == ["alias"] else ""
+            program, unknown = "", False
+            for word in words:
+                if given := _ASSIGNMENT.match(word):
+                    self.given[kind + given[1]][word[given.end() :]] = None
+                elif (program := _program(word)) in _TEXT | _STARTERS:
+                    break
+                elif program in ("env", "read", "unset"):
+                    unknown = True
+                elif unknown and word.isidentifier():
+                    self.given[word][_HIDDEN] = None
+            if self.functions.issuperset(words[:1]) and program not in _STARTERS:
+                self.call(words[1:])
+
+    def call(self, words: list[str]) -> None:
+        """Note the arguments that a function gets."""
+        self.given["@"][shlex.join(words)] = None
+        for number, word in enumerate(words, 1):
+            self.given[str(number)][word] = None
+
+    def follow(self, words: list[str], at: int, command: "_Command") -> list[Start]:
+        """Read a command again with each text that the variable at `at` gets."""
+        for name in _MARK.findall(words[at]):
+            starts: list[Start] = []
+            texts = self.given.pop(name, {})  # it is not followed inside itself
+            for text in texts:
+                self.left -= 10 * len(words)
+                if self.left < 0:
+                    break
+                word = words[at].replace(f"\0{name}\0", text)
+                if word != text or isinstance(words[at], _Quoted) and name[:1] != "@":
+                    word = shlex.quote(word)
+                tail = _Command(words[at + 1 :], command.stdin, command.source)
+                if starts := self.script(f"{shlex.join(words[:at])} {word}", tail):
+                    break
+            if texts:
+                self.given[name] = texts
+            if starts:
+                return [Start(starts[0].kind, unreadable=("command",))]
         return []
 
+    def command(self, command: "_Command") -> list[Start]:
+        """The starts that one command makes, whatever runs it."""
+        words = [] if command.array else command.words
+        held: list[int] = []  # where a variable may hold the program
+        runner, own = "", 0  # how many more words may come before the program
+        for at, word in enumerate(words):
+            program = _program(word)
+            if program in _TEXT:
+                break
+            if program == "ao" and _program("".join(words[at + 1 : at + 2])) != "ao":
+                return self.ao(command, at)
+            if program == "eval":
+                return self.script(" ".join(words[at + 1 :]))
+            if program in _SHELLS:
+                return self.shell(command, at)
+            if own < 0:  # a program that is not known took over
+                continue
+            if program in _RUNNERS:
+                runner, own = program, _RUNNERS[program]
+            elif runner and re.search(r"\s", word) and (program or runner in _SCRIPT_RUNNERS):
+                if starts := self.script(word):
+                    return starts
+                own = -1
+            elif not program or program in _KEYWORDS:
+                continue
+            elif _MARK.fullmatch(program):
+                first = next(_arguments(words, at + 1, {}), None)
+                if first is not None and words[first] in _FIRST_WORDS and self.may_be_ao(program):
+                    return self.ao(command, at)
+                held.append(at)
+                # Reading it again with a known text also settles the words after it.
+                runner, own = "", -1 if self.given.get(program[1:-1]) else 0
+            elif not runner and f"alias {word}" in self.given:
+                words = [*words[:at], f"\0alias {word}\0", *words[at + 1 :]]
+                held.append(at)
+                own = -1
+            elif not runner or not (word.startswith("-") or words[at - 1].startswith("-")):
+                own -= 1
+        return next(filter(None, (self.follow(words, at, command) for at in held)), [])
 
-def _read_shell_command(command: "_Command") -> Iterator[Start]:
-    words = _unwrap(command.words)
-    program = _program(words)
-    if program == "ao" or _ONLY_HIDDEN.fullmatch(program):
-        if start := _read_ao(words[1:], command):
-            yield start
-    elif program == "eval":
-        yield from _read_script(" ".join(words[1:]))
-    elif program in _SHELLS:
-        rest = _after_options(words[1:], "Oo")
-        options = words[1 : len(words) - len(rest)]
-        letters = "".join(word for word in options if re.fullmatch(r"-\w+", word))
+    def may_be_ao(self, mark: str) -> bool:
+        """Whether a variable can be the name of the program and nothing more."""
+        programs = map(_program, self.given.get(mark[1:-1], {}))
+        return all(program == "ao" or _MARK.fullmatch(program) for program in programs)
+
+    def shell(self, command: "_Command", at: int) -> list[Start]:
+        words = _fed(command.words, at)
+        at = 1
+        while at < len(words) and words[at][:1] in ("-", "+"):
+            at += 2 if _SHELL_VALUE.fullmatch(words[at]) else 1
+        letters = "".join(word for word in words[1:at] if re.fullmatch(r"-\w+", word))
         if "c" in letters:
-            yield from _read_script("".join(rest[:1]))
-        elif "s" in letters or not rest:
-            yield from _read_script(_stdin(command))
+            return self.script("".join(words[at : at + 1]))
+        if "s" in letters or at >= len(words):
+            return self.script(_stdin(command))
+        return []
+
+    def ao(self, command: "_Command", at: int) -> list[Start]:
+        """Read the words after `ao` the way its command line does."""
+        words = _fed(command.words, at)
+        values: dict[str, str] = {}
+        places = list(_arguments(words, 1, values))
+        arguments = [words[place] for place in places]
+        if any(values.get(option) in _ON for option in ("help", "dry-run", "check")):
+            return []
+        unclear = any("\0" in option for option in values)
+        skipped = len(list(takewhile(lambda word: "\0" in word, arguments)))
+        unclear |= skipped > 0
+        verb = arguments[skipped : skipped + 2]
+        size = 1 if verb and verb[0] in _COMMANDS else 2
+        spec = _COMMANDS.get(" ".join(verb[:size]))
+        if not spec or verb[0] == "call" and "\0" in "".join(verb[1:]):
+            held = places[: skipped + 2] if verb and verb[0] in _FIRST_WORDS else places[:skipped]
+            return next(filter(None, (self.follow(words, at, command) for at in held)), [])
+        kind, *fields = spec
+        if "from" in values:  # switches every session of an agent
+            fields = ["agent"]
+            values["session"] = _HIDDEN
+        arguments = arguments[skipped + size :]
+        values.update(zip(fields, arguments))
+        unclear |= any(name[:1] == "@" for word in arguments for name in _MARK.findall(word))
+        unclear |= any("\0" in word for word in arguments[len(fields) :])
+        if kind == "call":
+            kind = _ACTIONS.get(values.get("action", ""), "")
+            text = values.get("input", "{}")
+            given = _read_input(_read_json(_stdin(command) if text == "-" else text))
+            unclear |= given is None
+            values = {"host": values.get("host", ""), **(given or {})}
+        return _start(kind, values, unclear, self.given)
 
 
-def _unwrap(words: list[str]) -> list[str]:
-    """Drop the keywords, assignments and wrappers in front of a program."""
-    while words:
-        program = _program(words)
-        if program in _WRAPPERS:
-            valued, arguments = _WRAPPERS[program]
-            rest = _after_options(words[1:], valued)[arguments:]
-            if program == "xargs":
-                # It adds words nobody wrote out: in place of a marker, or at the end.
-                options = " ".join(words[: len(words) - len(rest)])
-                marker = re.search(r" -\w*I ?(\S+)", options)
-                if marker:
-                    rest = [word.replace(marker[1], _HIDDEN) for word in rest]
-                else:
-                    rest.append(_HIDDEN_WORDS)
-            words = rest
-        elif words[0] in _KEYWORDS or _ASSIGNMENT.match(words[0]):
-            words = words[1:]
+def _program(word: str) -> str:
+    """The name of the program that a word names. An assignment names none."""
+    if _ASSIGNMENT.match(word):
+        return ""
+    return word.replace("\\", "/").rpartition("/")[2].removesuffix(".exe")
+
+
+def _fed(words: list[str], at: int) -> list[str]:
+    """The words from `at` on, with what find or xargs puts into them hidden."""
+    before, rest = words[:at], words[at:]
+    programs = [_program(word) for word in before]
+    if "find" in programs:
+        end = rest.index(";") if ";" in rest else len(rest)
+        return [word.replace("{}", _HIDDEN) for word in rest[:end]]
+    if "xargs" in programs:
+        marker = _MARKER.search(" ".join(before))
+        if not marker:
+            return [*rest, _HIDDEN_WORDS]
+        return [word.replace(marker[1] or "{}", _HIDDEN) for word in rest]
+    return rest
+
+
+def _arguments(words: list[str], at: int, values: dict[str, str]) -> Iterator[int]:
+    """Where the arguments of `ao` stand from `at` on. The options go into `values`."""
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if word == "--":
+            yield from range(at, len(words))
+            return
+        if word == "-" or not word.startswith("-"):
+            yield at - 1
+            continue
+        option, given, value = word[2:].partition("=")
+        if word[1] != "-":
+            option, given = _SHORT.get(word[1], word[1]), word[2:]
+            value = given.removeprefix("=")
+        if option not in _OPTIONS:
+            values[option] = value or "true"
+        elif given:
+            values[_OPTIONS[option]] = value
         else:
-            break
-    return words
-
-
-def _program(words: list[str]) -> str:
-    return re.split(r"[\\/]", words[0])[-1].removesuffix(".exe") if words else ""
-
-
-def _after_options(words: list[str], valued: str) -> list[str]:
-    while words and words[0].startswith("-"):
-        letters = re.fullmatch(r"-\w*(\w)", words[0])
-        words = words[2 if letters and letters[1] in valued else 1 :]
-    return words
+            values[_OPTIONS[option]] = "".join(words[at : at + 1])
+            at += 1
 
 
 def _stdin(command: "_Command") -> str:
     """What a command reads, as far as the text shows it."""
-    if command.stdin is not None or not command.source:
-        return command.stdin or _HIDDEN
-    words = _unwrap(command.source.words)
-    rest = _after_options(words[1:], "")
-    if _program(words) == "cat" and not rest:
-        return _stdin(command.source)
-    return " ".join(rest) if _program(words) == "echo" else _HIDDEN
+    while command.stdin is None and command.source:
+        command = command.source
+        words = dropwhile(lambda word: word in _KEYWORDS or not _program(word), command.words)
+        program = _program(next(words, ""))
+        words = list(words)
+        rest = list(dropwhile(lambda word: word.startswith("-"), words))
+        if program == "echo":
+            text = " ".join(rest)
+            options = "".join(words[: len(words) - len(rest)])
+            return text.replace("\\n", "\n") if "e" in options else text
+        if program == "printf" and rest:
+            text = rest[0].replace("\\n", "\n")
+            if "%" not in text.replace("%s", ""):
+                return "".join(text.replace("%s", value) for value in rest[1:] or [""])
+        if program != "tee" and (program != "cat" or rest):
+            return _HIDDEN
+    return command.stdin or _HIDDEN
 
 
-def _read_ao(words: list[str], command: "_Command") -> Start | None:
-    """Read the words after `ao` the way its command line does."""
-    values: dict[str, str] = {}
-    arguments: list[str] = []
-    rest = iter(words)
-    for word in rest:
-        if word == "--":
-            arguments += rest
-        elif word == "-" or not word.startswith("-"):
-            arguments.append(word)
-        else:
-            option, given, value = word[2:].partition("=")
-            if word[1] != "-":
-                option, given = _SHORT.get(word[1], word[1]), word[2:]
-                value = given.removeprefix("=")
-            if option in _OPTIONS:
-                values[_OPTIONS[option]] = value if given else next(rest, "")
-            else:
-                values[option] = value or "true"
-    if any(values.get(option, "false") != "false" for option in ("help", "dry-run", "check")):
+def _read_json(text: str) -> object:
+    """Read JSON in which a value that only the shell can fill in is a hidden text."""
+    text = _JSON_PART.sub(lambda part: part[0] if part[0][0] == '"' else f'"{_HIDDEN}"', text)
+    try:
+        return json.loads(text, strict=False)
+    except (ValueError, RecursionError):
         return None
-    unclear = any("\0" in option for option in values)
-    while arguments and "\0" in arguments[0]:
-        del arguments[0]
-        unclear = True
-    for size in (1, 2):
-        if spec := _COMMANDS.get(" ".join(arguments[:size])):
-            break
-    else:
-        return None
-    kind, *fields = spec
-    if "from" in values:  # switches every session of an agent
-        fields = ["agent"]
-        values["session"] = _HIDDEN
-    arguments = arguments[size:]
-    values.update(zip(fields, arguments))
-    unclear |= any(_HIDDEN_WORDS in word for word in arguments)
-    unclear |= any("\0" in word for word in arguments[len(fields) :])
-    if kind == "call":
-        kind = _ACTIONS.get(values.get("action", ""), "")
-        text = values.get("input", "{}")
-        try:
-            data = json.loads(_stdin(command) if text == "-" else text, strict=False)
-        except (ValueError, RecursionError):
-            data = None
-        given = _read_input(data)
-        unclear |= given is None
-        values = {"host": values.get("host", ""), **(given or {})}
-    return _start(kind, values, unclear)
 
 
 def _read_input(data: object) -> dict[str, str] | None:
@@ -291,26 +436,40 @@ def _read_input(data: object) -> dict[str, str] | None:
     }
 
 
-def _start(kind: str, values: dict[str, str], unclear: bool) -> Start | None:
+def _start(
+    kind: str, values: dict[str, str], unclear: bool, changed: Container[str] = ()
+) -> list[Start]:
+    """The start of this kind, if it is one. `changed` holds the variables that the text sets."""
     if kind == "restore":
         kind = "switch" if values.get("model") or values.get("effort") else ""
     elif kind == "task":
-        kind = "worker" if "worker" in values else ""
+        kind = "worker" if values.get("worker") in _ON else ""
     elif values.get("kind") in ("orchestrator", "subagent"):
         kind = kind and values["kind"]
     if not kind:
-        return None
-    values = {field: value for field, value in values.items() if value != _CURRENT.get(field)}
+        return []
+    standalone = values.get("standalone") in _ON and not values.get("project")
+    home = "project" if kind in ("worker", "orchestrator") else "session"
+    for field, current in _CURRENT.items():
+        if values.get(field) in (None, "", current):
+            unknown = field == home and current[1:-1] in changed and not standalone
+            values[field] = _HIDDEN if unknown else ""
     hidden = tuple(field for field in ("kind", *_FIELDS) if "\0" in values.get(field, ""))
-    return Start(
+    start = Start(
         kind,
         **{field: values[field].split("\0")[0] for field in _FIELDS if field in values},
         unreadable=("command",) if unclear else hidden,
+        standalone=standalone,
     )
+    return [start]
 
 
 class _Unclear(Exception):
     """The text ends inside a quote or a group, or closes a group it did not open."""
+
+
+class _Quoted(str):
+    """A word in double quotes. The shell does not split a variable in it."""
 
 
 @dataclass
@@ -318,6 +477,7 @@ class _Command:
     words: list[str]
     stdin: str | None = None  # what a heredoc or a redirection gives it
     source: "_Command | None" = None  # what is piped into it
+    array: str = ""  # the array that gets these words, which are no command then
 
 
 class _Shell:
@@ -325,6 +485,7 @@ class _Shell:
 
     def __init__(self, text: str, found: list[_Command]) -> None:
         self.text, self.at, self.found = text, 0, found
+        self.substituted = False  # whether it reads the commands of a "$(...)" or "<(...)"
         self.heredocs: list[tuple[_Command, str, bool]] = []
 
     @property
@@ -349,9 +510,10 @@ class _Shell:
             raise _Unclear
         self.at += 1
 
-    def commands(self, end: str = "", array: bool = False) -> None:
-        """Read commands up to `end`, or to the end of the text."""
-        command, cases = _Command([]), 0
+    def commands(self, end: str = "", array: str = "") -> list[_Command]:
+        """Read commands up to `end`, or to the end of the text. Gives those not nested."""
+        command, cases = _Command([], array=array), 0
+        commands: list[_Command] = []
         while True:
             self.take(_GAP)
             if redirection := self.take(_REDIRECTION):
@@ -360,28 +522,38 @@ class _Shell:
             char = self.char
             if char and char not in "\n;&|()":
                 words = command.words
-                words.append(self.span(_WORD_END))
+                word = self.span(_WORD_END)
+                words.append(_Quoted(word) if char == '"' else word)
                 if words[-3::2] == ["case", "in"] and _KEYWORDS.issuperset(words[-4:-3]):
                     command, cases = _Command([]), cases + 1
                 elif cases and words == ["esac"]:
                     command, cases = _Command([]), cases - 1
+                elif words[0] == "function" and words[-1] == "{":
+                    self.found.append(command)
+                    command = _Command([])
                 continue
             self.at += 1
-            if char == "\n" and array:
+            if char == "(" and self.char == ")":
+                command.words[-2:] = ["function", *command.words[-1:]]
+            words = command.words
+            # The "in" of a "case" can stand on a later line, and so can the words of an array.
+            case = words[-2:-1] == ["case"] and _KEYWORDS.issuperset(words[-3:-2])
+            if char == "\n" and (array or case):
                 continue
-            if command.words:
+            if words:
                 self.found.append(command)
+                commands.append(command)
             if char == "|":
                 command = _Command([], source=command)
             elif command.words:
                 command = _Command([])
             if char == "\n":
-                self.read_heredocs(end)
+                self.read_heredocs()
             elif char == "(":
                 if not self.arithmetic():
                     self.commands(")")
             elif char == end and not cases:
-                return
+                return commands
             elif not char or char == ")" and not cases:
                 raise _Unclear
 
@@ -394,13 +566,20 @@ class _Shell:
         elif operator in ("<", "<<<"):
             command.stdin = target if operator == "<<<" else _HIDDEN
 
-    def read_heredocs(self, end: str) -> None:
+    def substitution(self) -> list[_Command]:
+        """Read the commands up to the end of a "$(...)" or "<(...)"."""
+        before, self.substituted = self.substituted, True
+        commands = self.commands(")")
+        self.substituted = before
+        return commands
+
+    def read_heredocs(self) -> None:
         """Read the bodies that follow the line of their commands."""
         for command, word, indented in self.heredocs:
             delimiter = re.sub(r"[\\'\"]", "", word)
             tabs = r"\t*" if indented else ""
-            # In a group, the line that ends the body may also close the group.
-            rest = r"(?=.*\)|$)" if end else "$"
+            # In a "$(...)", the line that ends the body may also close that.
+            rest = r"(?=.*\)|$)" if self.substituted else "$"
             last = re.compile(f"^{tabs}{re.escape(delimiter)}{rest}", re.M)
             match = last.search(self.text, self.at)
             body = self.text[self.at : match.start() if match else None]
@@ -442,22 +621,23 @@ class _Shell:
             elif char in end:
                 if char in "<>" and self.text.startswith("(", self.at + 1):
                     self.at += 2
-                    self.commands(")")
-                elif char == "(" and _ASSIGNMENT.fullmatch("".join(parts)):
+                    self.substitution()
+                elif char == "(" and (array := _ASSIGNMENT.fullmatch("".join(parts))):
                     self.at += 1
-                    self.commands(")", array=True)
+                    self.commands(")", array=array[1])
                 else:
                     break
                 parts.append(_HIDDEN)
             elif char == "\\":
                 escaped = self.text[self.at + 1 : self.at + 2]
                 self.at += 2
-                if quoted and escaped not in '$`"\\\n':
+                if quoted and escaped not in "$`\\\n" + end:
                     parts.append(char)
                 if escaped != "\n":
                     parts.append(escaped)
             elif char == "$":
-                parts.append(self.expansion(quoted))
+                whole = quoted or bool(_ASSIGNMENT.match("".join(parts[:1])))
+                parts.append(self.expansion(quoted, whole))
             elif char == "`":
                 script = re.sub(r"\\([$`\\])", r"\1", self.need(_BACKTICKS))
                 _Shell(script, self.found).commands()
@@ -473,20 +653,25 @@ class _Shell:
                 parts.append(char)
         return "".join(parts)
 
-    def expansion(self, quoted: bool) -> str:
-        """Read what starts with `$`. Its value is hidden, the commands in it are not."""
+    def expansion(self, quoted: bool, whole: bool) -> str:
+        """Read what starts with `$`. Its value is hidden, the commands in it are not.
+
+        What a single `cat` or `echo` prints is known. It must stay `whole`, not become words.
+        """
         if name := self.take(_VARIABLE):
-            return _HIDDEN_WORDS if name[1] in "@*" else f"\0{name[1]}\0"
+            return f"\0{name[1].replace('*', '@')}\0"
         following = self.text[self.at + 1 : self.at + 2]
         if following == "'" and not quoted:
             known = {"n": "\n", "t": "\t", "\\": "\\", "'": "'", '"': '"'}
+            known.update(dict.fromkeys("01234567xuU", _HIDDEN))  # the number of a character
             text = self.need(_ESCAPED)
             return re.sub(r"\\(.)", lambda c: known.get(c[1], c[0]), text, flags=re.S)
         self.at += 1
         if following == "(":
             self.at += 1
-            if not self.arithmetic():
-                self.commands(")")
+            commands = [] if self.arithmetic() else self.substitution()
+            if whole and len(commands) == 1:
+                return _stdin(_Command([], source=commands[0])).rstrip("\n")
             return _HIDDEN
         if following == "{":
             self.at += 1
@@ -494,7 +679,8 @@ class _Shell:
             self.span("}")
             name = self.text[start : self.at]
             self.close("}")
-            if _LIST.match(name):
-                return _HIDDEN_WORDS
-            return f"\0{name}\0" if name.isidentifier() else _HIDDEN
+            if words := _LIST.match(name):
+                return f"\0@{words[1]}{words[2] or ''}\0"
+            item = _ITEM.fullmatch(name)
+            return f"\0{item[1]}\0" if item else _HIDDEN
         return "" if following == '"' and not quoted else "$"
