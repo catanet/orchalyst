@@ -181,7 +181,10 @@ class JudgeTests(unittest.TestCase):
         self.refuse("ao spawn --name 'PR 5' " + OPUS, "/ claude-opus-5-5 / max. " + rule)
         for name in ('"$NAME"', "'Review PR 5'", "'review: PR 5'", "'A Review: PR 5'"):
             self.refuse(f"ao spawn --name {name} {OPUS}", rule)
-        self.refuse("ao spawn --name 'Review: PR 5' --effort high", "\n  review: " + OPUS)
+        self.refuse(
+            "ao spawn --name 'Review: PR 5' --effort high",
+            f"Use one of these, by task:\n  any task: {ASTRA}\n  review: {OPUS}",
+        )
         self.use(applied())
         self.allow('ao spawn --name "$NAME" ' + OPUS)
 
@@ -285,11 +288,16 @@ class JudgeTests(unittest.TestCase):
         )
         self.session = {"id": "p-7", "kind": "worker", "model": None}
         self.refuse("ao session fork p-7", "no agent / no model / no effort")
-        # Whatever the session was, the new worker is neither an orchestrator nor a review.
-        self.use(applied(mode="only"))
-        for kind, name in (("orchestrator", ""), ("worker", "Review: PR 5")):
-            self.session = running("codex gpt-6.2-sol max", kind, name)
-            self.refuse("ao session fork p-7", f"Start a new worker instead, with {ASTRA}.")
+
+    def test_a_fork_is_a_worker_and_no_review(self):
+        instead = f"Start a new worker instead, with {ASTRA}."
+        self.use(applied(mode="only"), running("claude-code claude-opus-5-5 xhigh", "subagent"))
+        self.refuse("ao session fork p-7", "/ claude-opus-5-5 / xhigh. " + instead)
+        self.session = running("claude-code claude-opus-5-5 max", name="Review: PR 5")
+        for options in ("", " --name 'Review: PR 6'"):  # Orchestrator names a fork by itself.
+            self.refuse("ao session fork p-7" + options, "written out, may use that. " + instead)
+        self.session = running("codex gpt-6.3-astra max", name="Review: PR 5")
+        self.allow("ao session fork p-7")
 
     def test_a_subagent_counts_only_what_is_given(self):
         self.allow(
@@ -318,7 +326,7 @@ class JudgeTests(unittest.TestCase):
         self.allow(
             "ao spawn --host demo --project $P $OPTIONS",
             "ao session fork p-7 --host demo",
-            'ao session switch "$ID" codex --host "$HOST"',
+            'ao session switch "$ID" codex --host demo',
             "ao subagent start Look --agent codex --host demo",
         )
 
@@ -334,7 +342,7 @@ class JudgeTests(unittest.TestCase):
         self.refuse("ao session switch p-7 --model $M", "its model cannot be read.")
         self.allow(
             'ao spawn --name "$NAME" --prompt "$(cat brief.md)"',
-            'ao subagent start "$BRIEF" --session "$ID"',
+            'ao subagent start "$BRIEF" --session "$ID" --host "$HOST"',
         )
         self.use(applied("inherit"), worker={"model": ""})
         self.refuse("ao spawn --model $M", "its model cannot be read.")
@@ -351,6 +359,11 @@ class JudgeTests(unittest.TestCase):
             ("ao session fork $ID", "session"),
             ("ao subagent start Look --session $ID --agent codex", "session"),
             ("ao subagent start Look $OPTIONS", "command"),
+            ('ao spawn --host "$HOST"', "host"),  # An empty one would be this machine.
+            ('ao spawn --host "demo$X"', "host"),
+            ("ao session switch p-7 codex --host $HOST", "host"),
+            ("ao session fork p-7 --host $HOST", "host"),
+            ("ao subagent start Look --agent codex --host $HOST", "host"),
         ):
             self.refuse(
                 command,
@@ -360,6 +373,8 @@ class JudgeTests(unittest.TestCase):
         self.session = None
         self.refuse("ao session fork p-7", "its session cannot be read.")
         self.refuse("ao session switch p-7 claude --effort max", "its session cannot be read.")
+        # A session of another machine is not found here, but its host is what is missing.
+        self.refuse("ao session switch p-7 claude --host $HOST", "its host cannot be read.")
 
     def test_missing_facts_never_pass_for_a_fit(self):
         self.saved = {}
@@ -435,7 +450,8 @@ class JudgeTests(unittest.TestCase):
         )
 
     def test_each_choice_has_its_own_approval(self):
-        self.use(applied(worker={"approval": "auto"}))
+        bypass = {"approval": "bypass-permissions"}
+        self.use(applied(worker={"approval": "auto"}, reviewer=bypass))
         self.allow(
             "ao subagent start Look --permission bypass-permissions",
             "ao spawn --name 'Review: PR 5' --permission bypass-permissions " + OPUS,
@@ -448,6 +464,19 @@ class JudgeTests(unittest.TestCase):
             "ao spawn --name 'PR 5' --permission bypass-permissions " + OPUS,
             'Only a worker whose name starts with "Review:"',
         )
+
+    def test_a_reviewer_without_an_approval_has_the_limit_of_a_worker(self):
+        review = f"ao spawn --name 'Review: PR 5' {OPUS} --permission "
+        for mode in ("by-task", "only"):
+            self.use(applied(mode=mode, worker={"approval": "auto"}))
+            self.allow(review + "auto")
+            self.refuse(
+                review + "bypass-permissions",
+                "claude-code / claude-opus-5-5 / max / bypass-permissions. "
+                "Use --agent claude-code --model claude-opus-5-5 --permission auto --effort max.",
+            )
+        self.use(applied(mode="only", worker={"approval": "keep"}))
+        self.allow(review + "bypass-permissions")
 
     def test_an_exception_allows_a_start(self):
         self.use(applied(**ONLY_OPUS), running("codex gpt-6.2-sol max"), [SOL_ONCE])
@@ -491,8 +520,8 @@ class JudgeTests(unittest.TestCase):
 
     def test_a_refusal_has_one_line_per_tier(self):
         self.use(applied(pid="q"))
-        self.refuse(
-            "ao spawn --project q --model gpt-6.2-sol",
+        self.assertEqual(
+            self.judge(the_start("ao spawn --project q --model gpt-6.2-sol")).reason,
             "The orchalyst settings for q do not allow this worker: codex / gpt-6.2-sol / max. "
             "Use one of these, by task:\n"
             "  complex: --agent codex --model gpt-6.3-astra --effort high (or xhigh, max), "
@@ -501,6 +530,13 @@ class JudgeTests(unittest.TestCase):
             "or --agent claude-code --model claude-sonnet-5-5 --effort low (or medium, high)\n"
             "  mechanical: --agent codex --model gpt-6.1-terra --effort low, "
             "or --agent claude-code --model claude-haiku-5-5 --effort low",
+        )
+        # Values that suit a tier and a review are named once, for the tier.
+        self.use(applied(prefer="opus", reviewer={"model": "haiku", "effort": "low"}))
+        self.refuse(
+            "ao spawn --name 'Review: PR 5' --effort low",
+            "\n  mechanical: --agent claude-code --model claude-haiku-5-5 --effort low\n"
+            f"  any task: {ASTRA}",
         )
 
     def test_following_any_refusal_passes(self):

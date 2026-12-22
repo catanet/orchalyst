@@ -71,7 +71,7 @@ def judge(
 
     An exception covers one start, so mark it used before judging the next one.
     """
-    if start.host or "host" in start.unreadable:
+    if start.host and "host" not in start.unreadable:
         return Verdict(True)  # The other machine has its own settings.
 
     given = {field: getattr(start, field) for field in FIELDS if getattr(start, field)}
@@ -87,7 +87,10 @@ def judge(
     if role in _NEW:
         asked = asdict(saved[role])
     elif session and role != "subagent":
-        role, name = session["kind"], session.get("displayName") or ""
+        if role == "switch":
+            role, name = session["kind"], session.get("displayName") or ""
+        else:  # An orchestrator cannot be forked, and a fork gets a name of its own.
+            role, name = "worker", ""
         runs = (session.get(key) or "" for key in ("harness", "model", "effort"))
         asked = dict(zip(FIELDS, runs))  # Its approval is not reported, so only a new one counts.
     if asked and given.get("agent", asked["agent"]) != asked["agent"]:
@@ -123,15 +126,14 @@ def _looser(approval: str | None, limit: str) -> bool:
 
 
 def _unknown(start: Start, session: dict | None, given: bool) -> str:
-    """The part of a start that hides which settings apply to it, if any."""
-    place = "session"
-    if start.kind in _NEW:
-        place = "project"
-    elif start.kind == "subagent":
-        place = "session" if given else ""  # Without values it runs like its chat, in any project.
-    elif session is None:
-        return "session"
-    return next((part for part in ("command", "kind", place) if part in start.unreadable), "")
+    """The first part of a start that hides which settings apply to it, if any."""
+    parts = ["command", "kind"]
+    if start.kind != "subagent" or given:  # Without values it runs like its chat, anywhere.
+        parts += ["host", "project" if start.kind in _NEW else "session"]
+    hidden = [part for part in parts if part in start.unreadable]
+    if start.kind in ("switch", "fork") and session is None:
+        hidden.append("session")
+    return hidden[0] if hidden else ""
 
 
 def _choices(applied: dict, saved: dict[str, Role], role: str, name: str) -> list[_Choice]:
@@ -152,7 +154,10 @@ def _choices(applied: dict, saved: dict[str, Role], role: str, name: str) -> lis
         if not any(choice.fits(targets["worker"]) for choice in choices):
             choices.append(_choice("any task", targets["worker"]))
         if role == "worker" and name.startswith(REVIEW):
-            choices.append(_choice("review", targets["reviewer"]))
+            reviewer = dict(targets["reviewer"])
+            if reviewer["approval"] == "keep":
+                reviewer["approval"] = approval  # It sets no limit, so the one for workers holds.
+            choices.append(_choice("review", reviewer))
     if role != "worker":
         models = [applied["settings"][key]["model"] for key in ALL_ROLES]
         # Setup leaves the alias in place, unless a role holds Opus to one version.
@@ -199,8 +204,6 @@ def _instead(
     saved: dict[str, Role],
 ) -> str:
     """What passes, as options to paste."""
-    if kind == "fork":  # The new worker is no orchestrator or review, whatever the session was.
-        role, choices = "worker", _choices(applied, saved, "worker", "")
     inherits = role == "worker" and applied.get("profile") == "inherit"
     # A retry may keep the approval asked for. If it names none, a new start takes the saved one.
     approvals = [asked["approval"]] if "approval" in asked else []
@@ -213,13 +216,12 @@ def _instead(
             without = f"--agent, --model and --effort, and with --permission {limit}"
         return f"This project uses only its saved default. Start a worker without {without}."
 
-    offers = list(dict.fromkeys((c.use, _options(c, kind, approvals)) for c in choices))
+    offers: dict[str, str] = {}  # each set of options, with the first task it is for
+    for choice in choices:
+        offers.setdefault(_options(choice, kind, approvals), choice.use)
     if len(offers) == 1:
-        return f"{_LEADS[kind]}{offers[0][1]}."
-    lines = [
-        f"\n  {use}: " + ", or ".join(options for _, options in group)
-        for use, group in groupby(offers, key=lambda offer: offer[0])
-    ]
+        return f"{_LEADS[kind]}{[*offers][0]}."
+    lines = [f"\n  {use}: " + ", or ".join(group) for use, group in groupby(offers, key=offers.get)]
     return f"{_LEADS[kind]}one of these, by task:{''.join(lines)}"
 
 
