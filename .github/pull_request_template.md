@@ -10,7 +10,8 @@ Replace each comment with your answer, and link the issue it fixes (Fixes #123).
 <!--
 Name each one the change touches: settings writes (setup, restore or config), the managed
 instruction text, review triggers, chat alignment, a host adapter (local, WSL or SSH),
-backups, the installer or release assets, or the vendored libraries.
+backups, the plugin's hooks or skill, the installer or release assets, or the vendored
+libraries.
 Write "None" when it touches none. Reviewers read these changes line by line.
 -->
 

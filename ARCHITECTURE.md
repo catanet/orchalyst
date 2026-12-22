@@ -27,6 +27,7 @@ flowchart LR
     cli["Commands<br/>cli.py"]
     app["Terminal app<br/>app/"]
   end
+  plugin["Claude Code plugin<br/>hooks/, skills/"] --> cli
   entry --> core["Policy engine<br/>core.py"]
   core --> settings["Settings<br/>settings.py"]
   settings --> config[(config.json)]
@@ -40,13 +41,13 @@ flowchart LR
 
   classDef step fill:#0B0B0B,stroke:#C1121F,stroke-width:2px,color:#F5F5F5
   classDef data fill:#C1121F,stroke:#C1121F,stroke-width:2px,color:#FFFFFF
-  class cli,app,core,settings,local,wsl,ssh step
+  class cli,app,plugin,core,settings,local,wsl,ssh step
   class daemon,config,backups data
   style entry fill:none,stroke:#C1121F,stroke-width:1.5px,stroke-dasharray:4 3,color:#C1121F
   linkStyle default stroke:#C1121F,stroke-width:2px
 ```
 
-The commands and the terminal app share one policy engine, `core.py`, so a preview in the app is the same computation as `orchalyst setup PROJECT`. `settings.py` says what each role should run, and the engine compares projects with it. The engine reaches Orchestrator only through its CLI, `ao`, on the host that owns the project. It writes only through the local host, and only with `--apply` or the app's confirmation.
+The commands and the terminal app share one policy engine, `core.py`, so a preview in the app is the same computation as `orchalyst setup PROJECT`. `settings.py` says what each role should run, and the engine compares projects with it. The engine reaches Orchestrator only through its CLI, `ao`, on the host that owns the project. It writes only through the local host, and only with `--apply` or the app's confirmation. The [Claude Code plugin](#the-claude-code-plugin) runs the same commands.
 
 ## Hosts
 
@@ -80,7 +81,7 @@ A layer maps `orchestrator`, `worker` and `reviewer` to the fields it overrides 
 - **Reading.** A missing file means no changes. A symbolic link for the folder or the file, bad JSON, an unknown or repeated key, an unknown version or value, or half of a pair raises `Issue`, which names the file and the problem. The file is never read as the defaults, which can be looser than what the user chose.
 - **Saving.** `config` saves at once, and setup saves its options only with `--apply`. `save()` requests mode 0600, replaces the file atomically, and refuses the same symbolic links and a file that no longer holds what the command read. `config` then compares this host's enrolled projects with the new settings, or with `--project` only that one, enrolled or not. If Orchestrator cannot be reached, the save stands and `config` says they were not checked.
 - **Other hosts.** The file covers this host's projects only. A project on a WSL or SSH host is compared with the built-in defaults, and differences are notes rather than flags.
-- **Applied record.** Once the project's settings are verified, an apply writes `~/.orchalyst/applied-KEY.json`, where `KEY` is a hash of the project ID, with the same mode, atomic replacement and symbolic link checks. It holds the settings applied to the project, the exact model IDs and tier choices they stood for, the policy version and a hash of the project folder. An apply with nothing else to change still writes it when it is missing or different. So `config.json` says what the next setup would apply, and this record what the last one did. Setup and restore refuse a damaged record or one that names another project; checks do not read it.
+- **Applied record.** Once the project's settings are verified, an apply writes `~/.orchalyst/applied-KEY.json`, where `KEY` is a hash of the project ID, with the same mode, atomic replacement and symbolic link checks. It holds the settings applied to the project, the exact model IDs and tier choices they stood for, the policy version and a hash of the project folder. An apply with nothing else to change still writes it when it is missing or different. So `config.json` says what the next setup would apply, and this record what the last one did. Setup and restore refuse a damaged record or one that names another project. Checks do not read it, and the [plugin](#the-claude-code-plugin) judges every start by it.
 
 ## The catalog
 
@@ -145,6 +146,36 @@ Restore accepts the managed fields at the expected state or at their saved value
 
 Undo several setups in reverse order of those setups, using the paths they printed: a restore writes its own backup first, so the newest file in the list can belong to that restore. The app lists matching regular JSON files in reverse filename order, normally newest first for standard names. It shows the local date from the name or, if needed, the file's modification time, with the filename in the entry hint.
 
+## The Claude Code plugin
+
+The repository is also a Claude Code plugin. It holds no rules of its own: its hooks run the installed `orchalyst` command, and its skill, `skills/settings/SKILL.md`, says how a coordinator asks the user and applies the answer. The hooks act only in a session with Orchestrator's `AO_SESSION_ID` and `AO_PROJECT_ID`.
+
+| Command | When Claude Code runs it | Answer |
+| --- | --- | --- |
+| `orchalyst hook start` | Before a `Bash` or `Monitor` call, or one of Orchestrator's MCP tools that can start a session, also in a subagent | A refusal with its reason, or nothing |
+| `orchalyst hook turn` | On each prompt, and after a conversation was compacted | Text for a coordinator, or nothing |
+
+- **Launcher.** `hooks/launch.sh` runs the command from `PATH` or `~/.local/bin`. Before a tool call it starts Python only when the input holds `ao` and a word such as `spawn` or `switch`, or a call of an MCP tool, so other calls stay fast. If the command is missing, fails or is older than 1.1, nothing is checked, and the chat is told so once.
+- **In force.** Both hooks judge by the [applied record](#settings), never by `config.json`, so a changed setting or a newer model counts only once setup applied it. A project without a record, or with one for another folder, is never refused a start.
+- **Reading.** `starts.py` reads the text of a call and never runs or expands it. It finds `ao spawn`, `ao orchestrator spawn`, `ao session switch` and `fork`, `ao session restore` with a new model or effort, `ao subagent start`, `ao task start --worker`, and the same through `ao call` and the MCP tools. It follows quotes, heredocs, `$(...)`, `bash -c`, `eval`, piped scripts and wrappers such as `env`, `timeout` and `xargs`, so a brief that mentions `ao spawn` is no start. A value only the shell can fill in, such as `"$MODEL"`, is unreadable; `"$AO_PROJECT_ID"` and `"$AO_SESSION_ID"` stand for the chat's own.
+- **Judging.** `judge.py` compares a start with the record, and reads nothing itself:
+
+  | Start | What has to fit |
+  | --- | --- |
+  | New worker | The values given, and the project's saved default for one left out. By task, any choice of any tier fits, and so does the configured worker; in `only` mode, only the configured worker. A worker whose name starts with `Review:` may also run as the reviewer. |
+  | New worker in an `inherit` project | The project's saved default. |
+  | New coordinator | The same as for a worker, against the coordinator target. |
+  | Switched session | What it would run afterward, against the target for its role. |
+  | Forked session | What it runs now, as for a new worker that is no review. |
+  | `ao subagent start` | Only the values given, against what a worker or the coordinator may run. |
+
+  An approval mode may be stricter than the target, never looser, and an unknown one counts as the loosest. A value that is needed but unreadable is refused with a request to write it out. Every refusal gives values that pass, as options to paste. A start with `--host` is not judged, unless the host is unreadable.
+- **Exceptions.** `orchalyst allow` records a project, agent, model, effort and reason in `allow-ID.json`, valid for an hour. The start that uses it renames it to `used-ID.json` just before it runs, so only one start can. It never covers a looser approval mode. The project's coordinator, and the chat that recorded it, are told when it is recorded and when it is used.
+- **Turns.** `hook turn` speaks only to a coordinator, and says nothing twice in one conversation: the settings in force, again after a compaction or a change; each running worker that fits nothing allowed; each exception; and when to ask the user. That is when the project has no record, when the settings and models of today would allow something else than the record, and when the chat itself does not fit. An agent whose catalog cannot be read is left out of that comparison.
+- **Answers.** After `orchalyst answer PROJECT later`, that chat is not told to ask again until the settings or models change. `unmanaged` is refused for a project with settings in force, and ends when setup runs.
+- **Failures.** Where a record exists, a start that cannot be checked is refused with the reason and the way to turn the plugin off. A turn is never held up: a failed check becomes one line, once. `hook start` takes at most 30 seconds and `hook turn` 10. Both limits are below the timeouts in `hooks/hooks.json`, since Claude Code runs a call whose hook takes too long. Both commands exit 0.
+- **Notes.** They are in `~/.orchalyst`, with the same mode and symbolic link checks as the applied records: `chat-KEY.json` holds what one conversation was told, `later-KEY.json` and `unmanaged-KEY.json` an answer, and `allow-ID.json` or `used-ID.json` an exception. An exception goes once it was used or has expired and the chat was told, and all but `unmanaged-KEY.json` go after 30 days. The launcher keeps one marker, for a chat it told that nothing is checked, in the plugin's own data folder.
+
 ## The terminal app
 
 `cli.py` parses commands with `argparse`, with abbreviations disabled, and imports only the standard library, so automation never loads the UI. `options.py` turns the settings options of `config` and `setup` into one `Edit`, where each field belongs to the role named before it. A usage error exits 2 and a handled runtime failure exits 3. Only `check`, `inventory` and `config` accept `--json`; with that flag, usage and handled runtime errors print an object on standard output with `error` set to `usage_error` or `runtime_error` and a string `message`. With no arguments, it starts the app when stdin and stdout are terminals, `TERM` is not `dumb` and `CI` is unset; otherwise it prints help. `app/launcher.py` puts the vendored libraries on the import path first.
@@ -163,6 +194,8 @@ Undo several setups in reverse order of those setups, using the paths they print
 - **`install.sh`**, the checked-in template with the version, the archive and its SHA-256 embedded. The builder reads the template and the Windows launcher separately, without that input check. The template alone refuses to install.
 - **`orchalyst.cmd`**, the Windows launcher, copied as is.
 
+The plugin is not a release file. Claude Code reads it from the default branch, through `.claude-plugin/marketplace.json`, and offers an update when the version in `.claude-plugin/plugin.json` changes. That version is always the command's.
+
 The installer decodes the payload and checks its digest. It treats an installation as its own when `~/.local/bin/orchalyst` is a symbolic link whose target is exactly `~/.orchalyst/orchalyst.pyz`. It refuses when `~/.orchalyst` or the payload path is a symbolic link, when the command is any other file or link, and when a payload exists without that link. An unmanaged payload file stops it with a hint to remove a leftover from an earlier installation. The installer creates a missing `~/.orchalyst` under umask 077. New `~/.local` and `~/.local/bin` directories get at most 0755 minus the caller's umask. It removes excess inherited mode bits and leaves stricter permissions and existing directories alone. If a missing PATH directory would lack owner write or search permission under that mask, the installer stops before creating directories and suggests `umask 022`. It stages the program inside `~/.orchalyst`, runs `--version` on the staged copy, and only then replaces the payload or links a new one. The script defines one function and calls it on its last line, so a download cut off before that line runs nothing.
 
 Dispatch the release workflow from the default branch after comparing its head with the reviewed commit. The publish job builds the dispatch SHA, even if the branch moves later: it builds with `--tag`, checks the installer's syntax and the checksums, runs the archive's `--help` and `--version`, and runs the suite. The non-prerelease draft must target that exact SHA, and an existing tag must resolve to it. The newest `ci.yml` push run on that branch and SHA must be unambiguous and successful, and its current attempt must have exactly one `ci` job with a successful GitHub Actions check on that SHA. The job checks the draft, tag and CI before and after uploading the six assets. After publishing as latest, it resolves the tag again; a mismatch fails the run after publication.
@@ -180,7 +213,8 @@ Dispatch the release workflow from the default branch after comparing its head w
 - **Terminal text is cleaned.** The app and the commands' text output drop control characters from every value they print; JSON output escapes them.
 - **Unrelated settings and text are kept.** Setup changes only the seven managed fields and keeps the text around the managed block. Restore puts back the managed fields an unmodified, compatible backup covers and keeps the rest.
 - **Diagnostics stay short.** Errors carry a fixed reason or the error type, never a command payload, stderr, settings or instructions.
-- **Instructions, not enforcement.** The managed blocks tell agents how to work. orchalyst cannot intercept a publishing command, enforce a worker count or stop an agent from choosing another model, and a missing GitHub review ID does not prove that nothing was posted.
+- **Starts fail closed, turns do not.** Where settings are in force, the plugin refuses a start it cannot check. It never holds up a turn, and it changes no project and starts no session.
+- **Instructions, not enforcement.** The managed blocks tell agents how to work. orchalyst cannot intercept a publishing command or enforce a worker count, and only the plugin can stop an agent from choosing another model, in the starts it sees. A missing GitHub review ID does not prove that nothing was posted.
 
 > [!NOTE]
 > orchalyst has no server and no telemetry. It runs `ao` on the host, `wsl.exe` for running WSL distributions on Windows, and `ssh` only for the aliases you pass.
@@ -192,7 +226,8 @@ Dispatch the release workflow from the default branch after comparing its head w
 | Entry points | `orchalyst/__main__.py`, `orchalyst/cli.py` (commands, dispatch and exit codes) |
 | Policy engine | `orchalyst/core.py`: hosts, catalog, profiles, managed blocks, checks, setup, restore, backups, pending-switch records and the apply lock |
 | Settings | `orchalyst/settings.py`: built-in defaults, `config.json`, how values resolve, and applied records; `orchalyst/options.py`: the command options that change them |
-| Private files | `orchalyst/files.py`: private folders and files, and the `Issue` error, shared by the engine and the settings |
+| Claude Code plugin | `orchalyst/hooks.py`: what the hooks answer, exceptions and the user's answers; `orchalyst/starts.py`: the starts in a command or tool call; `orchalyst/judge.py`: whether a start fits; `.claude-plugin/`, `hooks/` and `skills/`: what Claude Code loads |
+| Private files | `orchalyst/files.py`: private folders and files, and the `Issue` error, shared by the engine, the settings and the hooks |
 | Terminal text | `orchalyst/text.py`: `clean()` and `print_line()`, shared by the app and the commands |
 | Terminal app | `orchalyst/app/` (`launcher.py`, `ui.py`, `screens.py`, `display.py`) |
 | Install and release | `install.sh`, `orchalyst.cmd`, `scripts/build_release.py`, `.github/workflows/release.yml` |

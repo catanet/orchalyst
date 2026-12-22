@@ -19,6 +19,7 @@ Adjustable settings for each role. **Setup now turns on Bypass permissions by de
 
 - **Settings.** `orchalyst config` sets each role's agent, model, effort and approval mode, for every project or for one, and shows which values you set. `--only MODEL` runs every worker on one model, `--prefer opus` or `--prefer astra` keeps every tier to that line, and an exact model ID pins a version. `setup` takes the same options and saves them with `--apply`. The settings are in `~/.orchalyst/config.json`.
 - **Approval modes and the reviewer.** `check` and `setup` cover the approval mode of the coordinator and worker, and the project's reviewer. Both native review triggers stay off.
+- **Claude Code plugin.** In the sessions Orchestrator starts, it refuses a worker, a switch or a fork that does not fit the project's settings, tells a coordinator which settings are in force, and has it ask you when they change. `orchalyst allow` lets one start through, and `orchalyst answer` records a Later. Install it in each Claude account.
 - **Terminal app.** A project's page and **Model routing** show the settings in use.
 
 ### Changed
