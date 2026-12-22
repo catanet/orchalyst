@@ -627,12 +627,14 @@ class _Shell:
         start, (end, operator) = self.at, redirection.groups()
         target = self.span(_WORD_END)
         end = end or ("0" if operator[0] == "<" else "1")
+        # A text given to any descriptor can be the input, as in "3<<EOF <&3".
         if operator in ("<<", "<<-"):
-            reader = command if end == "0" else _Command([])
-            self.heredocs.append((reader, self.text[start : self.at], operator == "<<-"))
-        elif end == "0":
-            command.stdin = target if operator == "<<<" else _HIDDEN
-        elif end in "&1" and (operator, target) != (">&", "1"):
+            self.heredocs.append((command, self.text[start : self.at], operator == "<<-"))
+        elif operator == "<<<":
+            command.stdin = target
+        elif end == "0" and operator != "<&":
+            command.stdin = _HIDDEN
+        elif end in "&1" and (operator[1:], target) != ("&", "1"):
             command.redirected = True
 
     def substitution(self) -> list[_Command]:
