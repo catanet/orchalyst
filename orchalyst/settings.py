@@ -349,7 +349,7 @@ def valid_applied(record: Any, pid: str) -> bool:
             and record["project"] == pid
             and re.fullmatch("[a-f0-9]{64}", record["rootHash"]) is not None
             and re.fullmatch(r"\d+(\.\d+)*", record["policy"]) is not None
-            and record.get("profile", PROFILES[0]) in PROFILES
+            and record["profile"] in PROFILES
             and "mode" in held
             and held["sources"].keys() == sources.keys()
             and all(value in ("project", "defaults", "built-in") for value in held["sources"].values())

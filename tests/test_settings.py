@@ -636,7 +636,7 @@ class AppliedTests(StateTests):
         """A backup holds a record too, and anyone can edit that."""
         role, targets = self.record["targets"]["worker"], self.record["targets"]
         roles_only = {k: v for k, v in self.record["settings"].items() if k not in ("mode", "prefer")}
-        changes = [((key,), None) for key in self.record if key != "profile"]
+        changes = [((key,), None) for key in self.record]
         changes += [(("settings", key), None) for key in self.record["settings"]]
         changes += [(("settings", "sources", key), None) for key in self.record["settings"]["sources"]]
         changes += [(("targets", name), None) for name in targets]
