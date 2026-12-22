@@ -244,11 +244,11 @@ CLAUDE_CONFIG_DIR=FOLDER claude plugin marketplace add catanet/orchalyst
 CLAUDE_CONFIG_DIR=FOLDER claude plugin install orchalyst@orchalyst
 ```
 
-New chats load it. In a running one, `/reload-plugins` does.
+New chats load it. Restart a running one.
 
 **One start with another model.** Ask for it in the chat. The coordinator confirms the agent, model and effort with you and records the exception with `orchalyst allow`. It covers one start within the hour, and is used up even if that start fails. It never covers a looser approval mode, a built-in review or a start that can repeat, such as an automation or one in a loop. The coordinator is told about every exception, so one you did not ask for shows up.
 
-**If it gets in the way.** Where settings are in force, a start that cannot be checked is refused with the reason, for example when Orchestrator does not answer. A turn is never refused. To turn the plugin off, run `claude plugin disable orchalyst@orchalyst` in that account, then `/reload-plugins` in the chat. Without the `orchalyst` command, the plugin says so once per chat and does nothing else.
+**If it gets in the way.** Where settings are in force, a start that cannot be checked is refused with the reason, for example when Orchestrator does not answer. A turn is never refused. To turn the plugin off, run `claude plugin disable orchalyst@orchalyst` in that account, then restart the chat or start a new one. `ao session exit-agent ID`, then `ao session resume-agent ID`, restarts a chat and keeps its conversation. Without the `orchalyst` command, the plugin says so once per chat and does nothing else.
 
 ### What the plugin does not cover
 
@@ -257,7 +257,7 @@ It keeps a cooperative coordinator on your settings. It is not a sandbox, and it
 - **Claude Code's own subagents,** which run inside a chat, and chats in Codex or another agent.
 - **The right tier.** When workers are picked by task, it can tell that a model fits no tier, not that the task got the wrong one.
 - **Hidden starts,** made by a script file or another program, over SSH, by another `ao` command such as `ao setup --start`, or through a variable, an alias or a function from outside the command. Like a worker started in the app or by an automation, one is reported on the next turn of its project's coordinator. A built-in review is not, but `check` flags it while it runs.
-- **Hidden targets.** From a chat of a project without settings in force, a start with its project, session, host or whole command in a variable is not checked, even if it goes to a project that has them.
+- **Hidden targets.** From a chat of a project without settings in force, a start with its project or session in a variable is not checked, even if it goes to a project that has them.
 - **Other hosts.** A command with `--host` is not checked, even if it names this host, since each host has its own settings.
 - **Standalone workers and chats without a project.** A worker started with `--standalone` belongs to no project, so no settings apply to it. In a chat that belongs to none, nothing is checked, not even a start in a project with settings in force.
 - **The approval mode of a running session,** which Orchestrator does not report, so a fork is not checked for it.

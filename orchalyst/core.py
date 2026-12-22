@@ -15,7 +15,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from . import settings
-from .files import Issue, hold_lock, private_dir, write_private
+from .files import Issue, check_path, hold_lock, private_dir, write_private
 from .settings import AGENTS, ALL_ROLES, FAMILIES, LEVELS, LINES, Role, Settings, parse_model
 from .text import print_line
 
@@ -766,10 +766,14 @@ def record_issues(h, p):
     if h.external or START not in rules or written_by(rules) != POLICY_VERSION:
         return []  # Another host keeps its own records, and other rules are flagged already.
     name = "The record of the applied settings is "
+    file = settings.applied_file(ROOT, p["id"])
+    try:
+        check_path(file)
+    except Issue as exc:  # Removing the file does not always fix a refused path.
+        return [f"{name}unreadable. {exc} Fix that, then run setup again."]
     try:
         record = settings.load_applied(ROOT, p["id"])
     except Issue:
-        file = settings.applied_file(ROOT, p["id"])
         return [f"{name}damaged. Remove {file}, then run setup again."]
     if record is None:
         return [name + "missing. Run setup again."]

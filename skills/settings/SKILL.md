@@ -41,7 +41,7 @@ Offer up to four choices:
 | Yes, use these | `orchalyst setup PROJECT` |
 | Workers: only Opus | `orchalyst setup PROJECT --only opus` |
 | Workers: pick by task | `orchalyst setup PROJECT --by-task` |
-| Keep Opus X.Y | `orchalyst setup PROJECT --orchestrator --model claude-opus-X-Y`, which holds for every role |
+| Keep Opus X.Y | `orchalyst setup PROJECT --orchestrator --model claude-opus-X-Y`, which also holds for every other role that uses Opus |
 | Run yourself on Max | `orchalyst setup PROJECT --orchestrator --effort max` |
 | Later, or the question skipped | `orchalyst answer "$AO_PROJECT_ID" later`, then stop. For another project, just stop |
 | Don't manage this project | `orchalyst answer PROJECT unmanaged`, then stop |
@@ -49,8 +49,8 @@ Offer up to four choices:
 Options combine, and a role comes before its `--agent`, `--model`, `--effort` or `--approval`: `--only astra --orchestrator --effort max`. `orchalyst setup --help` lists them all.
 
 1. Put the whole answer in one `setup` command. As shown it only previews: tell the user what changes.
-2. If it changes more than the user chose, such as an approval mode, hold that back and ask about it: `--worker --approval keep --orchestrator --approval keep`, for the roles whose mode would change without the user's word.
-3. Run the same command with `--apply`. The answer was the approval, so do not ask again.
+2. If it changes more than the user chose, ask about every extra change. An approval mode can be held back instead: `--worker --approval keep --orchestrator --approval keep`, for the roles whose mode would change without the user's word.
+3. Only when the user has agreed to every extra change, or it is held back, run the same command with `--apply`. Do not ask again about what they chose.
 4. Run `orchalyst check PROJECT`. If it names your own session, or the chat of a relay project, switch that one to the values after the arrow: `ao session switch ID --model MODEL --effort EFFORT`. They count from its next turn. Never add `--force`: if the switch is refused, ask the user to switch that chat.
 
 If a command fails, report what it says and leave the project as it is.
@@ -62,7 +62,7 @@ If a command fails, report what it says and leave the project as it is.
 When the user wants a model once that the settings refuse, leave the settings alone:
 
 1. Say that the settings do not allow it, and ask the user to confirm this one start with its agent, model and effort.
-2. After their yes, run `orchalyst allow PROJECT --agent AGENT --model MODEL --effort EFFORT --reason "WHAT THE USER SAID"`.
+2. After their yes, run `orchalyst allow PROJECT --agent AGENT --model MODEL --effort EFFORT --reason "PURPOSE"`. `PURPOSE` says in a few words of your own what the start is for. Never quote the user or a command there.
 3. Start it in a second command, with exactly these values and within the hour. In the same command as `allow` it is refused, because the check runs before the exception is recorded.
 
 An automation gets no exception, because its runs repeat. If the settings refuse the model the user wants for one, ask whether to use a model they allow or to change the settings.

@@ -1119,6 +1119,17 @@ class AppliedRecordTests(Case):
                 self.assertEqual(core.setup(self.args), 0)
                 self.assertEqual(self.flags(), [])
 
+    @unittest.skipUnless(SYMLINKS, "Creating symbolic links needs Developer Mode or elevation")
+    def test_a_record_behind_a_link_is_flagged_with_the_reason(self):
+        """Removing the file it names would not always help, so that is no advice here."""
+        self.assertEqual(core.setup(self.args), 0)
+        file = settings.applied_file(core.ROOT, "p")
+        file.symlink_to(file.rename(file.with_suffix(".moved")))
+        reason = f"Refusing a symbolic link in the path of {file}."
+        name = "The record of the applied settings is "
+        issue = f"{name}unreadable. {reason} Fix that, then run setup again."
+        self.assertEqual(self.flags(), [issue])
+
     def test_settings_saved_without_the_chat_are_recorded(self):
         def busy(*args):
             raise core.ChatBusy("Chat is busy.")

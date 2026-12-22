@@ -4,9 +4,9 @@ A command can also change what these starts are judged by. Each change is a `Sta
 the kind "config" and only a project and a host.
 
 The text is only read, never run or judged. A value that only the shell can fill in, such as
-"$MODEL", is listed in `unreadable` and keeps its readable beginning. The whole "command" is
-unreadable when a variable holds a part of it, or when the text around it cannot be followed.
-Starts made by other programs, by script files or over ssh are not seen.
+"$MODEL", is empty and listed in `unreadable`. Only a name keeps its readable beginning. The whole
+"command" is unreadable when a variable holds a part of it, or when the text around it cannot be
+followed. Starts made by other programs, by script files or over ssh are not seen.
 
 `repeats` marks a start that may run more than once: in a loop, in a function unless that is called
 just once, and behind xargs or any other program that may run it again.
@@ -254,7 +254,7 @@ class _Reader:
             return starts
         for words in {mention[1]: None for mention in _MENTION.finditer(text)}:
             starts += self.ao(_Command(["ao", *words.replace("\\\n", " ").split()]), 0)
-        return _one_per_kind(starts)
+        return _one_per_target(starts)
 
     def starts(
         self, commands: "list[_Command]", tail: "_Command | None", text: str
@@ -329,7 +329,7 @@ class _Reader:
                 starts += self.script(f"{shlex.join(words[:at])} {word}", tail)
             if texts:
                 self.given[name] = texts
-        return _one_per_kind(starts)
+        return _one_per_target(starts)
 
     def command(self, command: "_Command") -> list[Start]:
         """The starts that one command makes, whatever runs it."""
@@ -563,9 +563,11 @@ def _start(
             unknown = field == home and current[1:-1] in changed and not standalone
             values[field] = _HIDDEN if unknown else ""
     hidden = tuple(field for field in ("kind", *fields) if "\0" in values.get(field, ""))
+    for field in hidden:  # The beginning of an ID would name something else.
+        values[field] = values[field].split("\0")[0] if field == "name" else ""
     start = Start(
         kind,
-        **{field: values[field].split("\0")[0] for field in fields if field in values},
+        **{field: values[field] for field in fields if field in values},
         unreadable=("command",) if unclear else hidden,
         standalone=standalone,
         repeats=False,  # what stands around it decides that later
@@ -573,10 +575,10 @@ def _start(
     return [start]
 
 
-def _one_per_kind(starts: list[Start]) -> list[Start]:
-    """One start for each kind among these, with nothing else about it known."""
-    kinds = dict.fromkeys(start.kind for start in starts)
-    return [Start(kind, unreadable=("command",), repeats=True) for kind in kinds]
+def _one_per_target(starts: list[Start]) -> list[Start]:
+    """One start for each kind and target among these, with nothing else about it known."""
+    targets = dict.fromkeys((start.kind, start.project, start.session) for start in starts)
+    return [Start(*target, unreadable=("command",), repeats=True) for target in targets]
 
 
 def _run_once(commands: "list[_Command]", text: str) -> set[str]:

@@ -18,6 +18,19 @@ TOOLS = [
     for server in ("ao", "orchestrator")
     for tool in (*starts._TOOLS, "call")
 ]
+# The shell runs "ao spawn" for each of these.
+HIDDEN_STARTS = (
+    r"ao spa\wn",
+    "ao sp'aw'n",
+    'ao sp"aw"n',
+    "'a'o spawn",
+    "'a''o' spawn",
+    '"a"o spawn',
+    '"a""o" spawn',
+    "'a'\"o\" spawn",
+    r"a\o spawn",
+    "V=spawn; ao $V",
+)
 
 
 def load(name):
@@ -52,6 +65,7 @@ class FilesTests(unittest.TestCase):
         self.assertEqual(entry["name"], load(".claude-plugin/plugin.json")["name"])
         self.assertEqual(entry["source"], "./")
         self.assertIn(f"disable {entry['name']}@{marketplace['name']}`", hooks.WAY_OUT)
+        self.assertIn("restart the chat", hooks.WAY_OUT)  # A running one keeps its plugins.
 
     def test_every_tool_that_can_start_something_is_checked(self):
         for tool in ("Bash", "Monitor", *TOOLS):
@@ -198,10 +212,24 @@ class LauncherTests(PluginCase):
             "git switch main",
             "git -C ~/.ao/data/worktrees/p/p-2 restore .",
             "ao session ls",
-            "ao send --session p-2 --message 'Go on'",
+            "ao send --session p-2 --message Go",
+            "cd a\\ b && echo 'data' \"$HOME\" `id` to",
         ):
             with self.subTest(command):
                 self.assertEqual(self.bash(command), "")
+                self.assertEqual(self.called(), [])
+
+    def test_the_folders_of_windows_do_not_start_orchalyst(self):
+        """There every input holds backslashes, and the folder of Orchestrator."""
+        self.install("exit 1")
+        folders = {
+            "transcript_path": r"C:\Users\x\.claude\projects\C--Users-x--ao-data-p\c-1.jsonl",
+            "cwd": r"C:\Users\x\.ao\data\worktrees\p\p-1",
+        }
+        for command in ("npm start", "git commit -m 'Fix it'"):
+            with self.subTest(command):
+                given = {"tool_name": "Bash", "tool_input": {"command": command}}
+                self.assertEqual(self.fire("PreToolUse", "Bash", **folders, **given), "")
                 self.assertEqual(self.called(), [])
 
     def test_every_start_reaches_orchalyst(self):
@@ -216,6 +244,9 @@ class LauncherTests(PluginCase):
             "$AO spawn",
             '"${AO}" spawn',
             "cd ~/.ao/data && ao spawn",
+            *HIDDEN_STARTS,
+            "ao $V",
+            "ao `verb`",
         ):
             for tool in ("Bash", "Monitor"):
                 with self.subTest(command, tool=tool):
@@ -338,6 +369,11 @@ class PluginTests(PluginCase):
         options = re.search(r"--agent \S+ --model \S+ .*?--effort \w+", reason)
         assert options
         self.assertEqual(self.bash("ao spawn " + options[0]), "")
+
+    def test_a_start_that_the_shell_puts_together_is_refused(self):
+        for command in HIDDEN_STARTS:
+            with self.subTest(command):
+                self.assertTrue(self.bash(command + " --agent codex --model gpt-6.1-terra"))
 
     def test_a_new_chat_is_told_the_settings_once(self):
         told = self.turn(prompt="Go on")

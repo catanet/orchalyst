@@ -161,7 +161,11 @@ def run(args_in):
     permit.add_argument("--agent", required=True, help="Agent of the session to start.")
     permit.add_argument("--model", required=True, help="Its exact model ID.")
     permit.add_argument("--effort", required=True, choices=settings.EFFORTS, help="Its effort.")
-    permit.add_argument("--reason", required=True, help="What the user said, in a few words.")
+    permit.add_argument(
+        "--reason",
+        required=True,
+        help="What the start is for, in a few words of your own. No quotes and no commands.",
+    )
     reply = sub.add_parser(
         "answer",
         help="Note that the user put off the plugin's question about a project, or said no.",

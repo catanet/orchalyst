@@ -18,6 +18,7 @@ import math
 import os
 import sys
 import time
+from collections.abc import Iterator
 
 from . import core, settings
 from .files import Issue, read_private, remove_private, replace_private
@@ -35,7 +36,7 @@ EXCEPTION_LIFE = 3600
 KEEP_NOTES = 30 * 86400
 WAY_OUT = (
     "If this keeps happening, the user can turn the plugin off with "
-    "`claude plugin disable orchalyst@orchalyst`, then `/reload-plugins` in the chat."
+    "`claude plugin disable orchalyst@orchalyst`, then restart the chat or start a new one."
 )
 ASK = "Load the orchalyst:settings skill to ask the user, once. Other work can go on meanwhile."
 SEPARATELY = (
@@ -145,22 +146,25 @@ def check(
     h, item: Start, sid: str, here: str, available: list[dict], items: list[Start]
 ) -> Verdict:
     """Judge one start by the settings in force where it belongs. Without any, it is allowed."""
-    pid = here
+    verdict, pid = Verdict(True), here
     try:
-        pid, session = place(h, item, sid, here)
-        p = h.project(pid) if recorded(pid) else None
-        applied = in_force(p) if p else None
-        if not p or not applied:
-            return Verdict(True)
-        # A start is judged before its command runs, so by what holds before a change in it. No
-        # change helps a review, nor a start that cannot be read.
-        depends = item.kind != "review" and "command" not in item.unreadable
-        if depends and any(changes(x, pid, here) for x in items):
-            return Verdict(False, SEPARATELY.format(item.kind, pid))
-        return judge(item, applied, defaults(p), session, available)
+        for pid, session in places(h, item, sid, here):
+            p = h.project(pid) if recorded(pid) else None
+            applied = in_force(p) if p else None
+            if not p or not applied:
+                continue
+            # A start is judged before its command runs, so by what holds before a change in it. No
+            # change helps a review, nor a start that cannot be read.
+            depends = item.kind != "review" and "command" not in item.unreadable
+            if depends and any(changes(x, pid, here) for x in items):
+                return Verdict(False, SEPARATELY.format(item.kind, pid))
+            verdict = judge(item, applied, defaults(p), session, available)
+            if not verdict.ok:
+                break
     except Exception as exc:
         reason = unverified(pid, exc)
         return Verdict(not reason, reason)
+    return verdict
 
 
 def changes(item: Start, pid: str, here: str) -> bool:
@@ -176,16 +180,28 @@ def unverified(pid: str, exc: Exception) -> str:
     return f"orchalyst could not check this start: {why(exc)}. {WAY_OUT}"
 
 
-def place(h, item: Start, sid: str, here: str) -> tuple[str, dict | None]:
-    """The project whose settings decide on a start, and the session it acts on."""
-    if {"command", "host", "project", "session"}.intersection(item.unreadable):
-        return here, None
-    if item.standalone:
-        return "", None
-    if item.kind in ("switch", "fork") or (item.kind in ("subagent", "review") and item.session):
-        session = h.call("session.get", sessionId=item.session or sid)["session"]
-        return session.get("projectId", ""), session  # A session can be outside any project.
-    return item.project or here, None
+def places(h, item: Start, sid: str, here: str) -> Iterator[tuple[str, dict | None]]:
+    """Each project whose settings decide on a start, with the session it acts on.
+
+    One that hides where it belongs may belong to this project or to any that it names.
+    """
+    home = "session" if item.kind in ("switch", "fork", "subagent", "review") else "project"
+    if {"command", "host", home}.intersection(item.unreadable):
+        yield here, None
+        if item.project:
+            yield item.project, None
+        if item.session:
+            yield owner(h, item.session)
+    elif item.kind in ("switch", "fork") or (item.kind in ("subagent", "review") and item.session):
+        yield owner(h, item.session or sid)
+    elif not item.standalone:
+        yield item.project or here, None
+
+
+def owner(h, sid: str) -> tuple[str, dict]:
+    """The project of a session, and the session itself. It can be outside any project."""
+    session = h.call("session.get", sessionId=sid)["session"]
+    return session.get("projectId", ""), session
 
 
 def recorded(pid: str) -> bool:

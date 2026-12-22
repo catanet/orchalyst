@@ -294,13 +294,14 @@ class StartTests(StartCase):
     def test_a_target_that_cannot_be_read_follows_the_current_project(self):
         commands = (
             "ao spawn --project q$X",
-            "ao spawn --project q $ARGS",
+            "ao spawn --project q$X $ARGS",
             "ao spawn --standalone $ARGS",
             "ao session fork q-$N",
             "ao spawn --name 'x",
             # The other machine could be this one.
             "ao spawn --host $H",
             "ao spawn --host demo$H",
+            "ao spawn --host demo$H $ARGS",
             "ao session fork p-9 --host $H",
         )
         self.h.enroll("q")
@@ -308,6 +309,36 @@ class StartTests(StartCase):
         self.h.enroll("p")
         for command in commands:
             self.refuse(command, "cannot be read")
+
+    def test_a_start_that_cannot_be_read_follows_every_project_it_names(self):
+        commands = (
+            "ao spawn --project q $ARGS",
+            "ao spawn --project q --host $H",
+            "ao session fork q-1 $ARGS",
+            "ao session restore $ID --project q --model claude-opus-5-5",
+            "ao subagent start Look --session q-1 $ARGS",
+            "verb=spawn; ao $verb --project q",
+            "ao session fork q-1; echo 'x",
+        )
+        self.h.add("q")
+        self.h.run("q-1", "claude-code claude-opus-5-5 max", pid="q")
+        self.allow(*commands)
+        for pid in ("q", "p"):
+            self.h.enroll(pid)
+            for command in commands:
+                self.refuse(command, "cannot be read")
+            settings.applied_file(core.ROOT, pid).unlink()
+
+    def test_only_what_says_where_a_start_belongs_can_hide_that(self):
+        given = '{"projectId": "%s", "parentSessionId": "\'$ID\'", "harness": "codex", '
+        given += '"model": "gpt-6.3-astra", "effort": "max"}'
+        spawn = f"ao call session.spawn --input '{given}'"
+        self.h.enroll("p", only="opus")
+        self.h.enroll("q", only="astra")
+        self.h.run("q-1", "claude-code claude-opus-5-5 max", pid="q")
+        self.allow(spawn % "q")
+        self.refuse(spawn % "p", "settings for p", OPUS)
+        self.refuse("ao session restore q-1 --project $P --effort low", "settings for q", ASTRA[8:])
 
     def test_a_change_and_a_start_need_two_commands(self):
         """A start is judged before its command runs, so by what held before the change."""
@@ -355,6 +386,7 @@ class StartTests(StartCase):
         # What counts is whether the project of the start was set up.
         self.chat("r-1", "r")
         self.refuse("ao spawn --project p", "not valid JSON", WAY_OUT)
+        self.refuse("ao spawn --project p $ARGS", "not valid JSON", WAY_OUT)
         self.allow("ao session fork p-9")
 
     def test_without_orchestrator_only_starts_are_refused(self):

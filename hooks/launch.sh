@@ -9,13 +9,17 @@ input=$(cat) # first, since Claude Code reports a hook that leaves its input unr
 
 if [ "$1" = start ]; then
     case $input in
-        # A slash or a hyphen after "ao" makes it a folder, such as ~/.ao/data.
-        *[Aa][Oo][!/-]* | *'"mcp__'*) ;;
+        # A dot before "ao" or a slash or hyphen after it makes it a folder, such as ~/.ao/data.
+        *[!.][Aa][Oo][!/-]* | *'"mcp__'*) ;;
+        # To the shell, 'a'o, "a"o and a\o are "ao" too. In JSON, \" is a quote and \\ a backslash.
+        *[Aa][\'\"\\][Oo]* | *[Aa][\'\"\\][\'\"\\][Oo]*) ;;
+        *[Aa][\'\"\\][\'\"\\][\'\"\\][Oo]* | *[Aa][\'\"\\][\'\"\\][\'\"\\][\'\"\\][Oo]*) ;;
         *) exit 0 ;;
     esac
     case $input in
         *spawn* | *switch* | *fork* | *restore* | *start* | *call*) ;;
         *automation* | *trigger* | *execute*) ;;
+        *[\'\$\`\\]*) ;; # The shell can put such a word together from these.
         *) exit 0 ;;
     esac
 fi

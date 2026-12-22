@@ -14,9 +14,9 @@ def named(name, **more):
     return Start("worker", name=name, **more)
 
 
-def unfollowed(kind="worker"):
+def unfollowed(kind="worker", project="", session=""):
     """What is known of a start in text that cannot be followed."""
-    return Start(kind, unreadable=("command",), repeats=True)
+    return Start(kind, project, session, unreadable=("command",), repeats=True)
 
 
 class Table(unittest.TestCase):
@@ -461,12 +461,18 @@ class ExpansionTests(Table):
             ('ao subagent start "$BRIEF"', Start("subagent")),
         )
 
-    def test_the_readable_beginning_of_a_value_is_kept(self):
+    def test_only_a_name_keeps_its_readable_beginning(self):
+        """That of a project, a session or a machine would name another one."""
+        unclear = Start("worker", unreadable=("command",))
         self.check(
             (
                 'ao spawn --name "Review: PR $N, again"',
                 Start("worker", name="Review: PR ", unreadable=("name",)),
-            )
+            ),
+            ("ao spawn --project p$P --model m", Start("worker", model="m", unreadable=("project",))),
+            ("ao session fork p-$N", Start("fork", unreadable=("session",))),
+            ("ao spawn --project p$P $OPTIONS", unclear),
+            ("ao spawn --host demo$H $OPTIONS", unclear),
         )
 
     def test_this_project_and_this_session(self):
@@ -475,7 +481,7 @@ class ExpansionTests(Table):
             ("ao spawn -p ${AO_PROJECT_ID}", WORKER),
             ("ao session fork $AO_SESSION_ID", Start("fork")),
             ("ao spawn --project $AO_SESSION_ID", Start("worker", unreadable=("project",))),
-            ("ao spawn --project x$AO_PROJECT_ID", Start("worker", "x", unreadable=("project",))),
+            ("ao spawn --project x$AO_PROJECT_ID", Start("worker", unreadable=("project",))),
         )
 
     def test_options_that_are_not_written_out(self):
@@ -525,7 +531,7 @@ class VariableTests(Table):
             ("start='ao spawn'; $T $start --name x", unclear),
             ("start='ao spawn'; again=\"$start --name x\"; $again", unclear),
             ("start=ao; start=\"$start spawn\"; $start", unclear),
-            ("start='ao session'; $start switch p-1", unfollowed("switch")),
+            ("start='ao session'; $start switch p-1", unfollowed("switch", session="p-1")),
             ("for start in ls 'ao spawn --name x'; do $start; done", unclear),
             ("alias start='ao spawn --model m'\nstart --name x", unclear),
             ("start=$(cat <<'EOF'\nao spawn --name x\nEOF\n)\nbash -c \"$start\"", unclear),
@@ -543,10 +549,11 @@ class VariableTests(Table):
 
     def test_a_part_of_the_command_that_is_kept_in_a_variable(self):
         unclear = unfollowed()
-        switch = unfollowed("switch")
+        switch = unfollowed("switch", session="p-1")
         self.check(
             ("verb=spawn; ao $verb --name x", unclear),
-            ("verb=spawn; ao --project p $OPTIONS $verb", unclear),
+            ("verb=spawn; ao --project p $OPTIONS $verb", unfollowed(project="p")),
+            ("verb=spawn; ao $verb --project p$P", unclear),
             ("verb=switch; ao session $verb p-1 codex", switch),
             ("group=session; ao $group switch p-1", switch),
             ("group=session; verb=switch; ao $group $verb p-1", switch),
@@ -590,7 +597,7 @@ class VariableTests(Table):
         )
         unclear = unfollowed()
         self.check(
-            ("AO='ao --project other'; $AO spawn --name x", unclear),
+            ("AO='ao --project other'; $AO spawn --name x", unfollowed(project="other")),
             ("AO='timeout 60 ao'; $AO spawn --name x", unclear),
         )
 
@@ -852,7 +859,7 @@ class ConfigTests(Table):
             ("ao project set-config p 'x", unfollowed("config")),
             (
                 "c='orchalyst allow p; ao spawn'; eval \"$c\"",
-                unfollowed("config"),
+                unfollowed("config", "p"),
                 unfollowed(),
             ),
         )
@@ -1105,17 +1112,23 @@ class BrokenTextTests(Table):
         )
 
     def test_a_start_before_the_place_that_cannot_be_followed(self):
-        unclear = unfollowed()
+        unclear = unfollowed(project="p")
         self.check(
             ("ao --project p spawn --model m\necho 'x", unclear),
             ("$AO spawn --project p; ao -p p spawn; ls )", unclear),
-            ("start='ao spawn'\n$start --name x\necho 'x", unclear),
+            ("start='ao spawn'\n$start --name x\necho 'x", unfollowed()),
             ("bash <<'EOF'\nao --project p spawn\necho 'x\nEOF", unclear),
             (
                 "ao session --project p switch p-1 codex\necho 'x",
-                unfollowed("switch"),
+                unfollowed("switch", "p", "p-1"),
             ),
-            ("ao review trigger; ao spawn 'x", unfollowed("review"), unclear),
+            (
+                "ao session fork p-1; ao session fork p-2; ao session fork p-1; ls )",
+                unfollowed("fork", session="p-1"),
+                unfollowed("fork", session="p-2"),
+                unfollowed("fork"),
+            ),
+            ("ao review trigger; ao spawn 'x", unfollowed("review"), unfollowed()),
         )
 
     def test_text_that_cannot_be_followed_and_names_no_start(self):

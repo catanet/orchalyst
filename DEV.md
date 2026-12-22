@@ -71,8 +71,8 @@ With no arguments, `python3 -m orchalyst` opens the terminal app when stdin and 
 
 `tests/test_plugin.py` runs the hooks as Claude Code does, through `hooks/hooks.json` and `hooks/launch.sh`, with the synthetic `ao`. To try them in a real chat, use an isolated Orchestrator as above, and there:
 
-1. **Install the command from your build,** with `sh dist/install.sh`. The hooks run the `orchalyst` they find on `PATH` or in `~/.local/bin`, not your clone, so repeat this after a change to the Python code.
-2. **Add your clone** in the Claude account that Orchestrator uses: `/plugin marketplace add /path/to/your/clone`, then `/plugin install orchalyst@orchalyst`. Claude Code loads it in place, so a change to `hooks/` or `skills/` counts from the next session, or after `/reload-plugins`.
+1. **Install your build into the scratch home,** so that it does not replace your own `orchalyst`: `env -i HOME="$scratch" PATH="/usr/local/bin:/usr/bin:/bin" sh dist/install.sh`. Repeat this after a change to the Python code, because the hooks never run your clone. They run the first `orchalyst` on the chat's `PATH`, or else `~/.local/bin/orchalyst`. To make that your build, set `env.PATH` in `.claude/settings.json` in the chat's folder: `.local/bin` of the scratch home first, then the rest of the chat's `PATH`. Write it all out, since Claude Code expands nothing there. Settings and notes still go to `~/.orchalyst` in the chat's own home.
+2. **Add your clone** in the Claude account that Orchestrator uses: `/plugin marketplace add /path/to/your/clone`, then `/plugin install orchalyst@orchalyst`. Claude Code loads it in place, so a change to `hooks/` or `skills/` counts from the next session.
 
 ## Test a release locally
 
